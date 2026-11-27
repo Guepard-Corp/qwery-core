@@ -3,7 +3,7 @@ import { MAX_GROUPS_LIMIT } from './agent-contracts';
 import { AGGREGATE_FUNCTIONS, validateAggregateOnly } from './aggregate-validator';
 import { ModelSafeError } from './model-safe-error';
 import { clampMinGroupSize } from './model-visibility';
-import { scanStatementReferences } from './sql-reference-scan';
+import { scanAggregateUse, scanStatementReferences } from './sql-reference-scan';
 
 export type AgentQueryRejectionCode =
   | 'not-aggregate-only'
@@ -15,6 +15,9 @@ export type AgentQueryRejectionCode =
   | 'derived-relation'
   | 'sensitive-value'
   | 'external-access'
+  | 'aggregate-argument'
+  | 'row-collecting-aggregate'
+  | 'clause-aggregate'
   | 'missing-group-count'
   | 'small-group'
   | 'window-function'
@@ -550,11 +553,38 @@ function validateShapeRules(statement: string, shape: AgentResultShape): AgentQu
   return validateGroupsQuery(statement, shape);
 }
 
+const AGGREGATE_NAMES: ReadonlySet<string> = new Set(
+  [...AGGREGATE_FUNCTIONS].map((name) => name.toLowerCase()),
+);
+
+function validateAggregateUse(sql: string): AgentQueryValidation {
+  const refusal = scanAggregateUse(sql, AGGREGATE_NAMES);
+  if (!refusal) return OK;
+  if (refusal.code === 'row-collecting-aggregate') {
+    return reject(
+      'row-collecting-aggregate',
+      `\`${refusal.name}\` collects or picks row values; use COUNT, SUM, AVG, MIN or MAX over plain columns.`,
+    );
+  }
+  if (refusal.code === 'clause-aggregate') {
+    return reject(
+      'clause-aggregate',
+      `\`${refusal.name}\` in HAVING, QUALIFY or ORDER BY can single out rows; only COUNT may appear there.`,
+    );
+  }
+  return reject(
+    'aggregate-argument',
+    `The arguments of \`${refusal.name}\` must be plain columns, literals or casts of them, without FILTER or WITHIN GROUP.`,
+  );
+}
+
 export function validateAgentQuery(sql: string, shape: AgentResultShape): AgentQueryValidation {
   const statement = sql.trim().replace(/;\s*$/, '');
   const shapeRules = validateShapeRules(statement, shape);
   if (!shapeRules.ok) return shapeRules;
-  return validateStatementReferences(statement, shape.sensitiveColumns ?? []);
+  const references = validateStatementReferences(statement, shape.sensitiveColumns ?? []);
+  if (!references.ok) return references;
+  return validateAggregateUse(statement);
 }
 
 function isScalar(value: unknown): boolean {

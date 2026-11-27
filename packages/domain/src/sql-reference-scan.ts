@@ -291,3 +291,193 @@ export function scanStatementReferences(
   }
   return undefined;
 }
+
+export type AggregateUseRefusal =
+  | { code: 'aggregate-argument'; name: string }
+  | { code: 'row-collecting-aggregate'; name: string }
+  | { code: 'clause-aggregate'; name: string };
+
+const ROW_COLLECTING_AGGREGATES = new Set([
+  'string_agg',
+  'group_concat',
+  'listagg',
+  'list',
+  'array_agg',
+  'list_agg',
+  'json_group_array',
+  'json_group_object',
+  'json_agg',
+  'jsonb_agg',
+  'json_object_agg',
+  'histogram',
+  'first',
+  'last',
+  'any_value',
+  'arbitrary',
+  'min_by',
+  'max_by',
+  'count_if',
+  'countif',
+  'bool_and',
+  'bool_or',
+  'every',
+]);
+
+const LITERAL_WORDS = new Set(['null', 'true', 'false']);
+const CAST_FUNCTIONS = new Set(['cast', 'try_cast']);
+const CLAUSE_AGGREGATE_ENDS = new Set(['limit', 'offset', 'fetch', 'window', 'union', 'except', 'intersect']);
+
+function closingIndex(tokens: Token[], open: number): number {
+  const group = tokens[open]?.group;
+  for (let index = open + 1; index < tokens.length; index++) {
+    if (isPunct(tokens[index], ')') && tokens[index]?.group === group) return index;
+  }
+  return tokens.length;
+}
+
+function splitArguments(tokens: Token[], open: number, close: number): Token[][] {
+  const inner = tokens[open + 1]?.group;
+  const parts: Token[][] = [[]];
+  for (let index = open + 1; index < close; index++) {
+    const token = tokens[index] as Token;
+    if (isPunct(token, ',') && token.group === inner) parts.push([]);
+    else parts.at(-1)?.push(token);
+  }
+  return parts.filter((part) => part.length > 0);
+}
+
+function isPlainReference(part: Token[]): boolean {
+  if (part.length === 0 || part.length % 2 === 0) return false;
+  return part.every((token, index) =>
+    index % 2 === 0
+      ? isName(token) && !(token.kind === 'word' && LITERAL_WORDS.has(token.text))
+      : isPunct(token, '.'),
+  );
+}
+
+function isLiteral(part: Token[]): boolean {
+  const [first, second] = part;
+  if (part.length === 1) {
+    return (
+      first?.kind === 'string' ||
+      first?.kind === 'number' ||
+      (first?.kind === 'word' && LITERAL_WORDS.has(first.text))
+    );
+  }
+  return part.length === 2 && isPunct(first, '-') && second?.kind === 'number';
+}
+
+function isTypeName(part: Token[]): boolean {
+  return (
+    part.length > 0 &&
+    part.every(
+      (token) =>
+        token.kind === 'word' || token.kind === 'number' || ['(', ')', ','].some((p) => isPunct(token, p)),
+    )
+  );
+}
+
+function isValueOperand(part: Token[]): boolean {
+  return isPlainReference(part) || isLiteral(part);
+}
+
+function isAllowedArgument(part: Token[]): boolean {
+  if (part.length === 1 && isPunct(part[0], '*')) return true;
+  if (isValueOperand(part)) return true;
+  const castAt = part.findIndex((token) => isPunct(token, '::'));
+  if (castAt > 0) return isValueOperand(part.slice(0, castAt)) && isTypeName(part.slice(castAt + 1));
+  const [name, open] = part;
+  if (
+    name?.kind === 'word' &&
+    CAST_FUNCTIONS.has(name.text) &&
+    isPunct(open, '(') &&
+    isPunct(part.at(-1), ')')
+  ) {
+    const inside = part.slice(2, -1);
+    const asAt = inside.findIndex((token) => isWord(token, 'as'));
+    return asAt > 0 && isValueOperand(inside.slice(0, asAt)) && isTypeName(inside.slice(asAt + 1));
+  }
+  return false;
+}
+
+function aggregateArgumentRefusal(tokens: Token[], index: number): AggregateUseRefusal | undefined {
+  const name = (tokens[index] as Token).text;
+  const close = closingIndex(tokens, index + 1);
+  const parts = splitArguments(tokens, index + 1, close);
+  const [first, ...rest] = parts;
+  const firstValue = first && isWord(first[0], 'distinct') ? first.slice(1) : first;
+  const values = firstValue ? [firstValue, ...rest] : rest;
+  const follower = tokens[close + 1];
+  if (isWord(follower, 'filter') || isWord(follower, 'within') || !values.every(isAllowedArgument)) {
+    return { code: 'aggregate-argument', name };
+  }
+  return undefined;
+}
+
+function groupParents(tokens: Token[]): Map<number, number> {
+  const parents = new Map<number, number>();
+  tokens.forEach((token, index) => {
+    const next = tokens[index + 1];
+    if (isPunct(token, '(') && next && !isPunct(next, ')')) parents.set(next.group, token.group);
+  });
+  return parents;
+}
+
+function isWithinGroup(group: number, ancestor: number, parents: Map<number, number>): boolean {
+  let current: number | undefined = group;
+  while (current !== undefined) {
+    if (current === ancestor) return true;
+    current = parents.get(current);
+  }
+  return false;
+}
+
+function clauseAggregateRefusal(
+  tokens: Token[],
+  aggregateNames: ReadonlySet<string>,
+): AggregateUseRefusal | undefined {
+  const queries = queryGroups(tokens);
+  const parents = groupParents(tokens);
+  for (const [start, token] of tokens.entries()) {
+    const opensClause =
+      queries.has(token.group) &&
+      (isWord(token, 'having') ||
+        isWord(token, 'qualify') ||
+        (isWord(token, 'order') && isWord(tokens[start + 1], 'by')));
+    if (!opensClause) continue;
+    for (let index = start + 1; index < tokens.length; index++) {
+      const inside = tokens[index] as Token;
+      if (!isWithinGroup(inside.group, token.group, parents)) break;
+      if (inside.group === token.group && inside.kind === 'word' && CLAUSE_AGGREGATE_ENDS.has(inside.text))
+        break;
+      if (inside.group === token.group && isWord(inside, 'order') && !isWord(token, 'order')) break;
+      const isCall = inside.kind === 'word' && isPunct(tokens[index + 1], '(');
+      if (
+        isCall &&
+        inside.text !== 'count' &&
+        (aggregateNames.has(inside.text) || ROW_COLLECTING_AGGREGATES.has(inside.text))
+      ) {
+        return { code: 'clause-aggregate', name: inside.text };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function scanAggregateUse(
+  sql: string,
+  aggregateNames: ReadonlySet<string>,
+): AggregateUseRefusal | undefined {
+  const tokens = tokenize(sql);
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind !== 'word' || !isPunct(tokens[index + 1], '(') || isPunct(tokens[index - 1], '.'))
+      continue;
+    if (ROW_COLLECTING_AGGREGATES.has(token.text))
+      return { code: 'row-collecting-aggregate', name: token.text };
+    if (aggregateNames.has(token.text)) {
+      const refusal = aggregateArgumentRefusal(tokens, index);
+      if (refusal) return refusal;
+    }
+  }
+  return clauseAggregateRefusal(tokens, aggregateNames);
+}

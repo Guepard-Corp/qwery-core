@@ -445,3 +445,79 @@ describe('validateExternalAccess', () => {
     expect(codeOf(validateExternalAccess('SELECT c.*, to_json(c) FROM customers c'))).toBe('ok');
   });
 });
+
+describe('aggregate arguments, row-collecting aggregates and clause aggregates', () => {
+  const plainA: AgentResultShape = { shape: 'aggregate' };
+  const plainB: AgentResultShape = { shape: 'groups', maxGroups: 20, sensitiveColumns: [] };
+  const levels = [
+    ['A', plainA, ''],
+    ['B', plainB, ', count(*) as n'],
+  ] as const;
+
+  describe.each(levels)('level %s', (_level, shape, groupCount) => {
+    test.each<[string, AgentQueryRejectionCode]>([
+      ['select max(case when id = 42 then salary else 0 end) as v{gc} from emp', 'aggregate-argument'],
+      ['select sum(salary * (id = 42)::int) as v{gc} from emp', 'aggregate-argument'],
+      ['select sum(coalesce(case when id = 42 then salary end, 0)) as v{gc} from emp', 'aggregate-argument'],
+      ['select avg(iif(id = 42, salary, 0)) as v{gc} from emp', 'aggregate-argument'],
+      ['select sum(nullif(id, 42)) as v{gc} from emp', 'aggregate-argument'],
+      ['select max(salary + 0) as v{gc} from emp', 'aggregate-argument'],
+      ['select max(length(name)) as v{gc} from emp', 'aggregate-argument'],
+      ['select sum(salary) filter (where id = 42) as v{gc} from emp', 'aggregate-argument'],
+      ['select count(case when id = 42 then 1 end) as v{gc} from emp', 'aggregate-argument'],
+      [
+        'select quantile_cont(case when id = 42 then salary end, 0.5) as v{gc} from emp',
+        'aggregate-argument',
+      ],
+      ['select count_if(id = 42 and salary > 100000) as v{gc} from emp', 'row-collecting-aggregate'],
+      ['select bool_or(salary > 100000) as v{gc} from emp', 'row-collecting-aggregate'],
+      ["select max(amount) || string_agg(name, ',') as v{gc} from emp", 'row-collecting-aggregate'],
+      ['select sum(amount) + length(list(name)) as v{gc} from emp', 'row-collecting-aggregate'],
+      ['select max_by(name, salary) as v{gc} from emp', 'row-collecting-aggregate'],
+      ['select any_value(name) as v{gc} from emp', 'row-collecting-aggregate'],
+    ])('%s', (template, code) => {
+      const earlierRefusals: AgentQueryRejectionCode[] = ['not-aggregate-only', 'unknown-aggregate'];
+      expect([code, ...earlierRefusals]).toContain(
+        codeOf(validateAgentQuery(template.replace('{gc}', groupCount), shape)),
+      );
+      expect(codeOf(validateAgentQuery(template.replace('{gc}', groupCount), shape))).not.toBe('ok');
+    });
+
+    test.each([
+      'select sum(amount) as v{gc} from emp',
+      'select avg(cast(amount as double)) as v{gc} from emp',
+      'select avg(amount::decimal(10, 2)) as v{gc} from emp',
+      'select quantile_cont(amount, 0.5) as v{gc} from emp',
+      'select count(distinct region) as v{gc} from emp',
+      'select arg_max(region, amount) as v{gc} from emp',
+      'select max(e.amount) as v{gc} from emp e',
+    ])('accepts %s', (template) => {
+      expect(codeOf(validateAgentQuery(template.replace('{gc}', groupCount), shape))).toBe('ok');
+    });
+  });
+
+  test.each<[string, AgentQueryRejectionCode]>([
+    [
+      'select region, count(*) as n from emp group by region having max(case when id = 42 then salary end) > 100000',
+      'aggregate-argument',
+    ],
+    ['select region, count(*) as n from emp group by region having max(salary) > 100000', 'clause-aggregate'],
+    [
+      'select region, count(*) as n from emp group by region having avg(salary) > 1 order by n',
+      'clause-aggregate',
+    ],
+    ['select region, count(*) as n from emp group by region order by sum(salary) desc', 'clause-aggregate'],
+    ['select count(*) as n from emp having sum(salary) > 5', 'clause-aggregate'],
+  ])('level B refuses %s', (sql, code) => {
+    const shape = sql.includes('group by') ? plainB : plainA;
+    expect(codeOf(validateAgentQuery(sql, shape))).toBe(code);
+  });
+
+  test.each([
+    'select region, count(*) as n from emp group by region having count(*) >= 5 order by n desc',
+    'select region, count(*) as n from emp group by region order by count(*) desc limit 3',
+    'select region, count(*) as n from emp group by region order by region',
+  ])('level B keeps COUNT and plain keys in HAVING and ORDER BY: %s', (sql) => {
+    expect(codeOf(validateAgentQuery(sql, plainB))).toBe('ok');
+  });
+});
