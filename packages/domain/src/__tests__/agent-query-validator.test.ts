@@ -45,6 +45,31 @@ describe('validateAgentQuery level A (aggregate)', () => {
     );
   });
 
+  test('rejects unbalanced parentheses that would escape a wrapping subquery', () => {
+    const sql = 'SELECT COUNT(*) FROM t) AS x, (SELECT email FROM t';
+    expect(codeOf(validateAgentQuery(sql, aggregate))).toBe('not-a-single-select');
+    expect(codeOf(validateAgentQuery(sql, groups()))).toBe('not-a-single-select');
+  });
+
+  test.each([
+    "SELECT COUNT(*) /* ' */, (SELECT string_agg(email) FROM t) /* ' */ FROM t",
+    "SELECT COUNT(*) -- '\n, (SELECT string_agg(email) FROM t) -- '\nFROM t",
+    "SELECT COUNT(*), $$'$$, (SELECT string_agg(email) FROM t), '' FROM t",
+    "SELECT COUNT(*), E'\\'', (SELECT string_agg(email) FROM t), '' FROM t",
+  ])('rejects a lexical trick that hides code from the validator: %s', (sql) => {
+    expect(codeOf(validateAgentQuery(sql, aggregate))).toBe('not-a-single-select');
+    expect(codeOf(validateAgentQuery(sql, groups()))).toBe('not-a-single-select');
+  });
+
+  test('keeps a dash or a slash inside literals and quoted names legal', () => {
+    const sql = `SELECT COUNT(*) AS "a--b" FROM t WHERE note = '-- /* $1'`;
+    expect(codeOf(validateAgentQuery(sql, aggregate))).toBe('ok');
+  });
+
+  test('keeps a parenthesis inside a string literal legal', () => {
+    expect(codeOf(validateAgentQuery("SELECT COUNT(*) FROM t WHERE note = ')'", aggregate))).toBe('ok');
+  });
+
   test('keeps a semicolon inside a string literal legal', () => {
     expect(codeOf(validateAgentQuery("SELECT COUNT(*) FROM t WHERE note = 'a;b'", aggregate))).toBe('ok');
   });

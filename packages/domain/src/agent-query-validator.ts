@@ -113,7 +113,32 @@ function maskNested(sql: string): string {
 }
 
 function stripStringLiterals(sql: string): string {
-  return sql.replace(/'(?:[^']|'')*'/g, "''");
+  let quote: string | null = null;
+  let stripped = '';
+  for (const ch of sql) {
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+        stripped += ch;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    }
+    stripped += ch;
+  }
+  return stripped;
+}
+
+function lexicalHazard(sql: string): string | undefined {
+  const code = stripStringLiterals(sql).replace(/"[^"]*"|`[^`]*`/g, '""');
+  if (/--|\/\*/.test(code)) return 'SQL comments are not allowed.';
+  if (code.includes('$')) return 'Dollar-quoted strings and parameters are not allowed.';
+  if (/\bE''/i.test(code)) return "Escape strings (E'...') are not allowed.";
+  return undefined;
 }
 
 function splitTopLevel(text: string): string[] {
@@ -265,7 +290,22 @@ function hasWindowFunction(sql: string): boolean {
   return /\)\s*OVER\b/i.test(stripStringLiterals(sql)) || /\bQUALIFY\b|\bWINDOW\b/i.test(maskNested(sql));
 }
 
+function hasBalancedParentheses(sql: string): boolean {
+  let depth = 0;
+  for (const ch of stripStringLiterals(sql).replace(/"[^"]*"|`[^`]*`/g, '""')) {
+    if (ch === '(') depth++;
+    if (ch === ')') depth--;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
 function validateSingleStatement(sql: string): AgentQueryValidation {
+  const hazard = lexicalHazard(sql);
+  if (hazard) return reject('not-a-single-select', hazard);
+  if (!hasBalancedParentheses(sql)) {
+    return reject('not-a-single-select', 'Parentheses must be balanced.');
+  }
   if (maskNested(sql).includes(';')) {
     return reject('not-a-single-select', 'Only one SELECT statement is allowed.');
   }
@@ -406,10 +446,10 @@ function validateMaxGroups(maxGroups: number): AgentQueryValidation {
 export function validateAgentQuery(sql: string, shape: AgentResultShape): AgentQueryValidation {
   const statement = sql.trim().replace(/;\s*$/, '');
   if (shape.shape === 'aggregate') {
-    const legacy = validateAggregateOnly(statement);
-    if (!legacy.ok) return reject('not-aggregate-only', legacy.reason ?? 'The query is not aggregate-only.');
     const single = validateSingleStatement(statement);
     if (!single.ok) return single;
+    const legacy = validateAggregateOnly(statement);
+    if (!legacy.ok) return reject('not-aggregate-only', legacy.reason ?? 'The query is not aggregate-only.');
     return validateAggregateRowReferences(statement);
   }
   const maxGroups = validateMaxGroups(shape.maxGroups);
