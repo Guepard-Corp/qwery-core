@@ -57,7 +57,7 @@ export function createDuckDBAgentCompute(compute: Compute): AgentCompute {
       const bounded = `SELECT * FROM (${statement}) AS agent_answer LIMIT ${rowLimitFor(shape)}`;
       const result = await withRedactedErrors(() => compute.runSql(bounded));
       const answer = toAnswer(shape, result.rows);
-      const verdict = validateAgentAnswer(answer, shape);
+      const verdict = validateAgentAnswer(answer, shape, statement);
       if (!verdict.ok) throw new AgentQueryRejectedError(verdict);
       return answer;
     },

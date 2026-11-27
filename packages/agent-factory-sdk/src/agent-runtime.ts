@@ -226,6 +226,7 @@ function createCliRuntime(options: CliAgentRuntimeOptions): CliAgentRuntime {
         compute,
         logger,
         fileLocks,
+        turn: ctx,
         signal: ctx.signal,
         onEvent: () => undefined,
       });

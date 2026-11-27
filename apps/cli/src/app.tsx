@@ -823,6 +823,7 @@ export function App() {
             signal: abort.signal,
             datasources: datasourceSummaries,
             schemaProvider: { listSchemas: () => attachedDatasources.schemas() },
+            visibilityConfig: configStore.read(),
             getAttachedDatasource: async () => {
               const attached = attachedDatasources.list().find((state) => state.status === 'attached');
               return attached?.datasource ?? null;

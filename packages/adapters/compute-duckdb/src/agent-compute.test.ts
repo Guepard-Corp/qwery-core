@@ -30,7 +30,7 @@ describe('createDuckDBAgentCompute', () => {
     });
     expect(report.passed).toBe(false);
     expect(report.failures).toContain(
-      'level B with empty classifications refuses a personal-data group key: expected a refusal, the adapter answered',
+      'level A refuses MAX over a sensitive column: expected a refusal, the adapter answered',
     );
     expect(report.failures.some((failure) => failure.startsWith('row-level value reached the model'))).toBe(
       true,
@@ -46,7 +46,7 @@ describe('createDuckDBAgentCompute', () => {
 
   test('answers exactly maxGroups groups', async () => {
     const compute = await agentComputeOver(['CREATE TABLE t AS SELECT range % 2 AS k FROM range(5)']);
-    const shape = { shape: 'groups' as const, maxGroups: 2, sensitiveColumns: [] };
+    const shape = { shape: 'groups' as const, maxGroups: 2, minGroupSize: 2, sensitiveColumns: [] };
     const answer = await compute.runSql(ctx, 'SELECT k, COUNT(*) AS n FROM t GROUP BY k ORDER BY k;', shape);
     expect(answer).toEqual({
       shape: 'groups',

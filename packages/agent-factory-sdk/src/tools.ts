@@ -1,16 +1,30 @@
 import {
+  AgentQueryRejectedError,
+  type AgentResultShape,
+  type AggregateAnswer,
   type Compute,
   type Datasource,
   type Logger,
+  ModelSafeError,
+  type ModelVisibilityConfig,
   type OntologyProvider,
+  type QueryResult,
+  resolveConfiguredVisibility,
+  resolveUserColumnTags,
   type SchemaRetriever,
   type ToolEvent,
-  validateAggregateOnly,
+  toDescribeOutput,
+  toModelError,
+  toModelOutput,
+  validateAgentAnswer,
+  validateAgentQuery,
+  validateExternalAccess,
 } from '@qwery/domain';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { createFileLocks, editFile, type FileLocks } from './edit-tool';
 import { renderTemplate, validateTemplateColumns } from './mustache-helpers';
+import { resolveResultShape, type TurnShapeContext } from './server-tools';
 import { readFileSafe, runBash, writeFileSafe } from './system-tools';
 import {
   createCompareQueryRewriteTool,
@@ -37,6 +51,8 @@ import { createValidateRemediationInGfsCliTool } from './tools/validate-remediat
 export interface BuildToolsOptions {
   compute: Compute;
   onEvent: (event: ToolEvent) => void;
+  turn?: TurnShapeContext;
+  visibilityConfig?: ModelVisibilityConfig;
   /** Native schema introspection over attached datasources (for the `schema` tool). */
   schemaProvider?: DatasourceSchemaProvider;
   /** Optional semantic-layer ontology port; enables the `validateQuery` tool when present. */
@@ -61,6 +77,60 @@ export interface BuildToolsOptions {
   fileLocks?: FileLocks;
 }
 
+function modelErrorText(err: unknown): string {
+  const output = toModelError(err);
+  return output.ok ? '[engine-error] The query failed in the engine.' : output.error;
+}
+
+function statementOf(sql: string): string {
+  return sql.trim().replace(/;\s*$/, '');
+}
+
+function ensureAllowed(verdict: ReturnType<typeof validateAgentQuery>): void {
+  if (!verdict.ok) throw new AgentQueryRejectedError(verdict);
+}
+
+export async function resolveCliResultShape(
+  schemaProvider: DatasourceSchemaProvider | undefined,
+  turn: TurnShapeContext | undefined,
+  visibilityConfig: ModelVisibilityConfig | undefined,
+): Promise<AgentResultShape> {
+  if (turn) return resolveResultShape(turn, schemaProvider);
+  const infos = schemaProvider ? await schemaProvider.listSchemas().catch(() => undefined) : undefined;
+  const datasourceIds = (infos ?? []).map((info) => info.datasourceId);
+  const config = visibilityConfig ?? {};
+  const ctx: TurnShapeContext = {
+    datasourceIds,
+    visibility: resolveConfiguredVisibility(config, datasourceIds),
+    classifications: resolveUserColumnTags(config, datasourceIds).map((tag) => ({ ...tag, reason: 'user' })),
+  };
+  return resolveResultShape(ctx, infos ? { listSchemas: async () => infos } : undefined);
+}
+
+export async function runShapedQuery(
+  compute: Compute,
+  sql: string,
+  shape: AgentResultShape,
+): Promise<{ answer: AggregateAnswer; result: QueryResult }> {
+  const statement = statementOf(sql);
+  ensureAllowed(validateAgentQuery(statement, shape));
+  const rowLimit = shape.shape === 'aggregate' ? 2 : shape.maxGroups + 1;
+  const result = await compute.runSql(`SELECT * FROM (${statement}) AS agent_answer LIMIT ${rowLimit}`);
+  if (shape.shape === 'aggregate' && result.rows.length !== 1) {
+    throw new AgentQueryRejectedError({
+      ok: false,
+      code: 'too-many-rows',
+      reason: 'An aggregate query must return exactly one row; use present for tabular output.',
+    });
+  }
+  const answer: AggregateAnswer =
+    shape.shape === 'aggregate'
+      ? { shape: 'aggregate', row: result.rows[0] ?? {} }
+      : { shape: 'groups', groups: result.rows };
+  ensureAllowed(validateAgentAnswer(answer, shape, statement));
+  return { answer, result };
+}
+
 export function buildTools({
   compute,
   onEvent,
@@ -74,8 +144,16 @@ export function buildTools({
   logger,
   signal,
   fileLocks = createFileLocks(),
+  turn,
+  visibilityConfig,
 }: BuildToolsOptions) {
   const track = createTracker(onEvent);
+  const queryTrack = createTracker(onEvent, modelErrorText);
+  let turnShape: Promise<AgentResultShape> | undefined;
+  const shapeOfTurn = () => {
+    turnShape ??= resolveCliResultShape(schemaProvider, turn, visibilityConfig);
+    return turnShape;
+  };
 
   // `runQuery`/`present`/`describeQuery` run user-facing SQL. For source-engine
   // agents, route that SQL to the native PostgreSQL connection (falling back to
@@ -151,22 +229,16 @@ export function buildTools({
 
     runQuery: tool({
       description:
-        'Run an AGGREGATE-ONLY query and return the scalar result to the assistant. Every projected column MUST be an aggregate function (COUNT, SUM, AVG, MIN, MAX, MEDIAN, STDDEV, ...). NO column references, NO SELECT *, NO GROUP BY, NO ORDER BY, NO LIMIT. The output must be a single row. Use this when you need a number to answer the user. For tabular output, use present.',
-      inputSchema: z.object({ sql: z.string().describe('Aggregate-only SQL.') }),
+        'Run an aggregate query and return its result to the assistant. Every projected column must be an aggregate (COUNT, SUM, AVG, MIN, MAX, ...). When the configured visibility allows groups, GROUP BY is accepted on non-sensitive columns, with at most the configured number of groups and a COUNT(*) AS <name> projection; groups smaller than the configured minimum are refused. A sensitive column may only appear as COUNT(column). Files and network functions are never allowed. Refusals say what to change. For tabular output, use present.',
+      inputSchema: z.object({ sql: z.string().describe('Aggregate SQL.') }),
       execute: async ({ sql }) =>
-        track('runQuery', { sql }, async () => {
-          const check = validateAggregateOnly(sql);
-          if (!check.ok) throw new Error(check.reason);
-          const result = await queryCompute.runSql(sql);
-          if (result.rowCount !== 1) {
-            throw new Error(
-              `runQuery expects exactly 1 row of output, got ${result.rowCount}. Use present(sql, template) for multi-row results.`,
-            );
-          }
-          const row = result.rows[0] ?? {};
+        queryTrack('runQuery', { sql }, async () => {
+          const shape = await shapeOfTurn();
+          const { answer, result } = await runShapedQuery(queryCompute, sql, shape);
+          const row = answer.shape === 'aggregate' ? answer.row : (answer.groups[0] ?? {});
           return {
             ui: { kind: 'runQuery', sql, row, result },
-            llm: { ok: true as const, row },
+            llm: toModelOutput(answer),
           };
         }),
     }),
@@ -176,11 +248,12 @@ export function buildTools({
         'Preview the OUTPUT schema (columns + types) of a query WITHOUT executing it. Use this when you plan to call present and need to know the column names to write a Mustache template. Privacy-safe: no row data is exposed.',
       inputSchema: z.object({ sql: z.string() }),
       execute: async ({ sql }) =>
-        track('describeQuery', { sql }, async () => {
+        queryTrack('describeQuery', { sql }, async () => {
+          ensureAllowed(validateExternalAccess(sql));
           const schema = await queryCompute.describeSql(sql);
           return {
             ui: { kind: 'describeQuery', sql, schema },
-            llm: { ok: true as const, columns: schema.columns },
+            llm: toDescribeOutput(schema),
           };
         }),
     }),
@@ -193,13 +266,15 @@ export function buildTools({
         template: z.string().describe('A Mustache template using columns from the query result.'),
       }),
       execute: async ({ sql, template }) =>
-        track('present', { sql, template }, async () => {
+        queryTrack('present', { sql, template }, async () => {
+          ensureAllowed(validateExternalAccess(sql));
           const result = await queryCompute.runSql(sql);
           const columnNames = result.columns;
           const unknown = validateTemplateColumns(template, columnNames);
           if (unknown.length > 0) {
-            throw new Error(
-              `Template references unknown columns: ${unknown.join(', ')}. Available columns: ${columnNames.join(', ')}.`,
+            throw new ModelSafeError(
+              'template-columns',
+              `Template references unknown columns: ${unknown.map((name) => `\`${name}\``).join(', ')}. Available columns: ${columnNames.map((name) => `\`${name}\``).join(', ')}.`,
             );
           }
           const rendered = renderTemplate(template, result.rows);

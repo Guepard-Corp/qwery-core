@@ -55,7 +55,7 @@ describe('privacy-check static invariants', () => {
     test('flags a runSql that returns without checking the answer size', () => {
       const findings = collectFindings(
         tamper(PATHS.agentComputeDuckdb, (src) =>
-          src.replace('validateAgentAnswer(answer, shape)', '{ ok: true }'),
+          src.replace('validateAgentAnswer(answer, shape, statement)', '{ ok: true }'),
         ),
       );
       expect(rules(findings)).toContain('agent-compute.answer-size');
@@ -152,11 +152,33 @@ describe('privacy-check static invariants', () => {
   });
 
   // The refactor must not regress the original tools.ts / present guards.
-  test('still flags runQuery dropping the aggregate validator', () => {
-    const findings = collectFindings(
-      tamper(PATHS.tools, (src) => src.replaceAll('validateAggregateOnly(sql)', 'sql')),
-    );
-    expect(rules(findings)).toContain('runQuery.aggregate-validator');
+  test.each<[string, (src: string) => string, string]>([
+    [
+      'drops the shape validator',
+      (src) => src.replace('ensureAllowed(validateAgentQuery(statement, shape));', ''),
+      'runQuery.aggregate-validator',
+    ],
+    [
+      'drops the answer check',
+      (src) => src.replace('ensureAllowed(validateAgentAnswer(answer, shape, statement));', ''),
+      'runQuery.aggregate-validator',
+    ],
+    [
+      'bypasses the turn shape',
+      (src) =>
+        src.replace(
+          'runShapedQuery(queryCompute, sql, shape)',
+          "runShapedQuery(queryCompute, sql, { shape: 'aggregate' })",
+        ),
+      'runQuery.aggregate-validator',
+    ],
+    [
+      'accepts several aggregate rows',
+      (src) => src.replace("shape.shape === 'aggregate' && result.rows.length !== 1", 'false'),
+      'runQuery.single-row',
+    ],
+  ])('flags a CLI runQuery that %s', (_label, replace, rule) => {
+    expect(rules(collectFindings(tamper(PATHS.tools, replace)))).toContain(rule);
   });
 
   describe('server tool profile', () => {
@@ -185,7 +207,7 @@ describe('privacy-check static invariants', () => {
       const findings = collectFindings(
         tamper(PATHS.serverTools, (src) =>
           src.replace(
-            /const verdict = validateAgentAnswer\(answer, shape\);\s*if \(!verdict\.ok\) throw new AgentQueryRejectedError\(verdict\);/,
+            /const verdict = validateAgentAnswer\(answer, shape, sql\);\s*if \(!verdict\.ok\) throw new AgentQueryRejectedError\(verdict\);/,
             '',
           ),
         ),
@@ -204,7 +226,7 @@ describe('privacy-check static invariants', () => {
         'serverTools',
         (src) =>
           src.replace(
-            "if (!columns) return { shape: 'aggregate' };",
+            'if (!columns) return resultShapeFor(strictTurnOf(ctx));',
             'if (!columns) return resultShapeFor(ctx);',
           ),
       ],

@@ -129,6 +129,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
     schemaProvider,
     ontologyProvider,
     schemaRetriever,
+    visibilityConfig: opts.visibilityConfig,
     sessionId: opts.sessionId,
     signal: opts.signal,
     logger,

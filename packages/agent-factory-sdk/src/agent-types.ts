@@ -3,6 +3,7 @@ import type {
   Datasource,
   LLMProvider,
   Logger,
+  ModelVisibilityConfig,
   OntologyProvider,
   SchemaRetriever,
   Todo,
@@ -55,6 +56,7 @@ export interface AgentRunOptions {
   ontologyProvider?: OntologyProvider;
   /** Optional semantic-layer retriever; enables the `searchSchema` tool. */
   schemaRetriever?: SchemaRetriever;
+  visibilityConfig?: ModelVisibilityConfig;
   apps?: LocalAppSummary[];
   skills?: SkillSummary[];
   agent?: AgentSpec;

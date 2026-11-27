@@ -76,16 +76,29 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
 
   // --- Static check 1: runQuery uses the aggregate validator
   const tools = load(PATHS.tools);
-  if (!/validateAggregateOnly\s*\(\s*sql\s*\)/.test(tools)) {
+  const runQueryBlock = tools.match(/runQuery:\s*tool\(\{[\s\S]*?\n {4}\}\),/)?.[0] ?? '';
+  const shapedQuery = tools.match(/export async function runShapedQuery\([\s\S]*?\n\}/)?.[0] ?? '';
+  const validatorAt = shapedQuery.search(/validateAgentQuery\(\s*statement\s*,\s*shape\s*\)/);
+  const executionAt = shapedQuery.search(/compute\.runSql\(/);
+  const answerCheckAt = shapedQuery.search(/validateAgentAnswer\(\s*answer\s*,\s*shape\s*,\s*statement\s*\)/);
+  if (
+    !/await shapeOfTurn\(\)[\s\S]*?runShapedQuery\(\s*queryCompute\s*,\s*sql\s*,\s*shape\s*\)/.test(
+      runQueryBlock,
+    ) ||
+    validatorAt < 0 ||
+    executionAt < validatorAt ||
+    answerCheckAt < executionAt
+  ) {
     findings.push({
       rule: 'runQuery.aggregate-validator',
-      message: '`runQuery` must call validateAggregateOnly(sql) before executing.',
+      message:
+        '`runQuery` must validate with validateAgentQuery(statement, shape) before executing and validateAgentAnswer(answer, shape, statement) after.',
     });
   }
-  if (!/result\.rowCount\s*!==\s*1/.test(tools)) {
+  if (!/shape\.shape === 'aggregate' && result\.rows\.length !== 1/.test(shapedQuery)) {
     findings.push({
       rule: 'runQuery.single-row',
-      message: '`runQuery` must reject results with rowCount !== 1.',
+      message: '`runQuery` must reject aggregate results that are not exactly one row.',
     });
   }
 
@@ -192,13 +205,14 @@ function collectServerToolFindings(serverTools: string, findings: Finding[]): vo
         'server `runQuery` must call validateAgentQuery(sql, shape) or validateAggregateOnly(sql) before agentCompute.runSql.',
     });
   }
-  const answerCheckAt = runQuery?.search(/validateAgentAnswer\s*\(\s*answer\s*,\s*shape\s*\)/) ?? -1;
+  const answerCheckAt =
+    runQuery?.search(/validateAgentAnswer\s*\(\s*answer\s*,\s*shape\s*,\s*sql\s*\)/) ?? -1;
   const modelOutputAt = runQuery?.search(/return\s+toModelOutput\s*\(\s*answer\s*\)/) ?? -1;
   if (answerCheckAt < computeAt || modelOutputAt < answerCheckAt) {
     findings.push({
       rule: 'server.runQuery.answer-checked',
       message:
-        'server `runQuery` must check validateAgentAnswer(answer, shape) after agentCompute.runSql and return toModelOutput(answer).',
+        'server `runQuery` must check validateAgentAnswer(answer, shape, sql) after agentCompute.runSql and return toModelOutput(answer).',
     });
   }
 
@@ -246,7 +260,7 @@ function collectDetectedSensitivityFindings(
     !/detectSensitiveColumns\(/.test(turnShape) ||
     !/shapeOfTurn\(\)/.test(runQuery) ||
     !/resolveResultShape\(\s*ctx\s*,\s*catalog\.schemaProvider\s*\)/.test(serverTools) ||
-    !/if \(!columns\) return \{ shape: 'aggregate' \};/.test(resolver)
+    !/if \(!columns\) return resultShapeFor\(strictTurnOf\(ctx\)\);/.test(resolver)
   ) {
     findings.push({
       rule: 'server.runQuery.detected-sensitivity',
@@ -277,13 +291,14 @@ function collectAgentComputeFindings(load: (rel: string) => string, findings: Fi
     });
   }
   if (
-    !/compute\.runSql\([\s\S]*?validateAgentAnswer\(\s*answer\s*,\s*shape\s*\)[\s\S]*?return answer/.test(
+    !/compute\.runSql\([\s\S]*?validateAgentAnswer\(\s*answer\s*,\s*shape\s*,\s*statement\s*\)[\s\S]*?return answer/.test(
       runSql,
     )
   ) {
     findings.push({
       rule: 'agent-compute.answer-size',
-      message: 'AgentCompute.runSql must check validateAgentAnswer(answer, shape) before returning.',
+      message:
+        'AgentCompute.runSql must check validateAgentAnswer(answer, shape, statement) before returning.',
     });
   }
   if (!/redactLiterals\(/.test(agentCompute)) {
