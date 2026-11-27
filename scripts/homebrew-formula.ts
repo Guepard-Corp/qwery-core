@@ -39,7 +39,11 @@ function osBlock(os: CliTarget['os'], version: string, checksums: TarballChecksu
 }
 
 export function renderFormula(version: string, checksums: TarballChecksums): string {
-  return `class Qwery < Formula
+  return `# typed: strict
+# frozen_string_literal: true
+
+# qwery, the AI data agent with a TUI, from its prebuilt release tarballs.
+class Qwery < Formula
   desc "AI data agent with a TUI, talk to your data with confidence"
   homepage "https://qwery.run"
   license "MIT"
@@ -50,10 +54,12 @@ ${osBlock('linux', version, checksums)}
 
   def install
     libexec.install "lib"
-    (bin/"qwery").write_env_script libexec/"lib/qwery-bin",
+    env = {
       DYLD_LIBRARY_PATH:    libexec/"lib",
       LD_LIBRARY_PATH:      libexec/"lib",
-      QWERY_INSTALL_SOURCE: "homebrew"
+      QWERY_INSTALL_SOURCE: "homebrew",
+    }
+    (bin/"qwery").write_env_script libexec/"lib/qwery-bin", env
   end
 
   test do
