@@ -1,4 +1,5 @@
 export type ReferenceScanRefusal =
+  | { code: 'external-access'; name: string }
   | { code: 'row-reference'; name: string }
   | { code: 'derived-relation' }
   | { code: 'sensitive-value'; column: string };
@@ -46,6 +47,51 @@ const NOT_AN_ALIAS = new Set([
   'sample',
   'tablesample',
 ]);
+
+const EXTERNAL_ACCESS_FUNCTIONS = new Set([
+  'glob',
+  'sniff_csv',
+  'query',
+  'query_table',
+  'getenv',
+  'st_read',
+  'st_read_meta',
+  'load_aws_credentials',
+]);
+
+const EXTERNAL_ACCESS_PATTERNS = [
+  /^read_/,
+  /^http/,
+  /_scan$/,
+  /^parquet_/,
+  /^iceberg_/,
+  /^delta_/,
+  /^json_scan/,
+];
+
+export function isExternalAccessFunction(name: string): boolean {
+  const normalized = name.toLowerCase();
+  return (
+    EXTERNAL_ACCESS_FUNCTIONS.has(normalized) ||
+    EXTERNAL_ACCESS_PATTERNS.some((pattern) => pattern.test(normalized))
+  );
+}
+
+function externalAccessOf(tokens: Token[]): ReferenceScanRefusal | undefined {
+  const queries = queryGroups(tokens);
+  for (const [index, token] of tokens.entries()) {
+    if (isName(token) && isPunct(tokens[index + 1], '(') && isExternalAccessFunction(token.text)) {
+      return { code: 'external-access', name: token.text };
+    }
+    const previous = tokens[index - 1];
+    const followsRelationKeyword =
+      (isWord(previous, 'from') || isWord(previous, 'join')) && queries.has(previous?.group ?? -1);
+    if (token.kind === 'string' && followsRelationKeyword) {
+      return { code: 'external-access', name: 'file' };
+    }
+  }
+  return undefined;
+}
 
 const DERIVED_RELATION_WORDS = new Set(['lateral', 'unnest', 'values']);
 
@@ -224,6 +270,8 @@ export function scanStatementReferences(
   sensitiveColumns: ReadonlySet<string>,
 ): ReferenceScanRefusal | undefined {
   const tokens = tokenize(sql);
+  const external = externalAccessOf(tokens);
+  if (external) return external;
   const relations = scanRelations(tokens);
   const hasSensitiveColumns = sensitiveColumns.size > 0;
   if (hasSensitiveColumns && (relations.isDerived || relations.hasColumnAliases)) {

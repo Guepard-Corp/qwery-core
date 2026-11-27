@@ -1,6 +1,8 @@
 import type { AgentResultShape, AggregateAnswer } from './agent-contracts';
 import { MAX_GROUPS_LIMIT } from './agent-contracts';
 import { AGGREGATE_FUNCTIONS, validateAggregateOnly } from './aggregate-validator';
+import { ModelSafeError } from './model-safe-error';
+import { clampMinGroupSize } from './model-visibility';
 import { scanStatementReferences } from './sql-reference-scan';
 
 export type AgentQueryRejectionCode =
@@ -12,6 +14,9 @@ export type AgentQueryRejectionCode =
   | 'row-reference'
   | 'derived-relation'
   | 'sensitive-value'
+  | 'external-access'
+  | 'missing-group-count'
+  | 'small-group'
   | 'window-function'
   | 'not-aggregate'
   | 'unknown-aggregate'
@@ -33,13 +38,12 @@ export interface AgentQueryRejection {
 
 export type AgentQueryValidation = { ok: true } | AgentQueryRejection;
 
-export class AgentQueryRejectedError extends Error {
-  readonly code: AgentQueryRejectionCode;
+export class AgentQueryRejectedError extends ModelSafeError {
+  declare readonly code: AgentQueryRejectionCode;
 
   constructor(rejection: AgentQueryRejection) {
-    super(rejection.reason);
+    super(rejection.code, rejection.reason);
     this.name = 'AgentQueryRejectedError';
-    this.code = rejection.code;
   }
 }
 
@@ -431,6 +435,58 @@ function validateGroupsQuery(
       : validateAggregateProjection(projection, sensitive);
     if (!verdict.ok) return verdict;
   }
+  if (select.clauses['GROUP BY'] !== undefined && !rowCountAlias(projections)) {
+    const minGroupSize = clampMinGroupSize(shape.minGroupSize);
+    return reject(
+      'missing-group-count',
+      `A grouped query must project COUNT(*) AS <name> so groups of fewer than ${minGroupSize} rows can be refused.`,
+    );
+  }
+  return OK;
+}
+
+function isRowCount(expression: string): boolean {
+  return /^count\s*\(\s*(\*|(?!distinct\b)[\w."`]+)\s*\)$/i.test(expression.trim());
+}
+
+function rowCountAlias(projections: readonly Projection[]): string | undefined {
+  return projections.find((projection) => projection.alias && isRowCount(projection.expression))?.alias;
+}
+
+export function groupCountColumn(sql: string): string | undefined {
+  const select = splitSelect(sql.trim().replace(/;\s*$/, ''));
+  if (!select || select.clauses['GROUP BY'] === undefined) return undefined;
+  return rowCountAlias(splitTopLevel(select.projection).map(parseProjection));
+}
+
+function groupCountOf(group: Record<string, unknown>, column: string): number {
+  const key = Object.keys(group).find((candidate) => candidate.toLowerCase() === column);
+  return key === undefined ? Number.NaN : Number(group[key]);
+}
+
+function validateGroupSizes(
+  groups: readonly Record<string, unknown>[],
+  shape: Extract<AgentResultShape, { shape: 'groups' }>,
+  sql: string | undefined,
+): AgentQueryValidation {
+  if (groups.length === 0) return OK;
+  const minGroupSize = clampMinGroupSize(shape.minGroupSize);
+  const isGrouped =
+    sql === undefined || splitSelect(sql.trim().replace(/;\s*$/, ''))?.clauses['GROUP BY'] !== undefined;
+  if (!isGrouped) return OK;
+  const column = sql === undefined ? undefined : groupCountColumn(sql);
+  if (!column) {
+    return reject(
+      'missing-group-count',
+      `A grouped answer must carry COUNT(*) AS <name> so groups of fewer than ${minGroupSize} rows can be refused.`,
+    );
+  }
+  if (groups.some((group) => !(groupCountOf(group, column) >= minGroupSize))) {
+    return reject(
+      'small-group',
+      `At least one group has fewer than ${minGroupSize} rows; widen the groups or add HAVING COUNT(*) >= ${minGroupSize}.`,
+    );
+  }
   return OK;
 }
 
@@ -452,9 +508,19 @@ function validateMaxGroups(maxGroups: number): AgentQueryValidation {
   return OK;
 }
 
+export function validateExternalAccess(sql: string): AgentQueryValidation {
+  const refusal = scanStatementReferences(sql, new Set());
+  if (refusal?.code !== 'external-access') return OK;
+  return reject(
+    'external-access',
+    `\`${refusal.name}\` reads files or the network; agent queries may only read attached datasources.`,
+  );
+}
+
 function validateStatementReferences(sql: string, sensitiveColumns: readonly string[]): AgentQueryValidation {
   const refusal = scanStatementReferences(sql, sensitiveNameSet(sensitiveColumns));
   if (!refusal) return OK;
+  if (refusal.code === 'external-access') return validateExternalAccess(sql);
   if (refusal.code === 'row-reference') {
     return reject('row-reference', `\`${refusal.name}\` names a whole table row, not a column.`);
   }
@@ -510,7 +576,11 @@ function validateScalarRow(row: unknown): AgentQueryValidation {
   return OK;
 }
 
-export function validateAgentAnswer(answer: AggregateAnswer, shape: AgentResultShape): AgentQueryValidation {
+export function validateAgentAnswer(
+  answer: AggregateAnswer,
+  shape: AgentResultShape,
+  sql?: string,
+): AgentQueryValidation {
   if (answer.shape !== shape.shape) {
     return reject('shape-mismatch', `Expected a \`${shape.shape}\` answer, got \`${answer.shape}\`.`);
   }
@@ -528,5 +598,5 @@ export function validateAgentAnswer(answer: AggregateAnswer, shape: AgentResultS
     const verdict = validateScalarRow(group);
     if (!verdict.ok) return verdict;
   }
-  return OK;
+  return validateGroupSizes(answer.groups, shape, sql);
 }

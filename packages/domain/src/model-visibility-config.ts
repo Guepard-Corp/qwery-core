@@ -1,6 +1,6 @@
 import { DEFAULT_MAX_GROUPS, type ModelVisibility, STRICT_VISIBILITY } from './agent-contracts';
 import type { UserColumnTag } from './column-classification';
-import { clampMaxGroups, effectiveVisibility } from './model-visibility';
+import { clampMaxGroups, clampMinGroupSize, effectiveVisibility } from './model-visibility';
 
 export type ModelVisibilitySetting = 'strict' | 'grouped';
 
@@ -13,12 +13,14 @@ export interface ConfiguredColumnTag {
 export interface DatasourceVisibilityOverride {
   modelVisibility?: ModelVisibilitySetting;
   maxGroups?: number;
+  minGroupSize?: number;
   columnTags?: ConfiguredColumnTag[];
 }
 
 export interface ModelVisibilityConfig {
   modelVisibility?: ModelVisibilitySetting;
   maxGroups?: number;
+  minGroupSize?: number;
   datasourceVisibility?: Record<string, DatasourceVisibilityOverride>;
 }
 
@@ -26,10 +28,11 @@ function settingToLevel(setting: unknown): ModelVisibility['level'] {
   return setting === 'grouped' ? 'B' : 'A';
 }
 
-function toVisibility(setting: unknown, maxGroups: unknown): ModelVisibility {
+function toVisibility(setting: unknown, maxGroups: unknown, minGroupSize: unknown): ModelVisibility {
   return {
     level: settingToLevel(setting),
     maxGroups: typeof maxGroups === 'number' ? clampMaxGroups(maxGroups) : DEFAULT_MAX_GROUPS,
+    minGroupSize: clampMinGroupSize(typeof minGroupSize === 'number' ? minGroupSize : undefined),
   };
 }
 
@@ -47,14 +50,17 @@ export function resolveConfiguredVisibility(
   config: ModelVisibilityConfig,
   datasourceIds: readonly string[] = [],
 ): ModelVisibility {
-  if (config === null || typeof config !== 'object') return STRICT_VISIBILITY;
-  const base = toVisibility(config.modelVisibility, config.maxGroups);
+  if (config === null || typeof config !== 'object') {
+    return { ...STRICT_VISIBILITY, minGroupSize: clampMinGroupSize(undefined) };
+  }
+  const base = toVisibility(config.modelVisibility, config.maxGroups, config.minGroupSize);
   const narrowers = datasourceIds.map((datasourceId) => {
     const override = datasourceOverride(config, datasourceId);
     if (!override) return base;
     return toVisibility(
       override.modelVisibility ?? config.modelVisibility,
       override.maxGroups ?? config.maxGroups,
+      override.minGroupSize ?? config.minGroupSize,
     );
   });
   return effectiveVisibility(base, undefined, narrowers);

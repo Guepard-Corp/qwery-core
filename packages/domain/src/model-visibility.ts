@@ -3,17 +3,26 @@ import {
   type AggregateAnswer,
   type ColumnClassification,
   DEFAULT_MAX_GROUPS,
+  DEFAULT_MIN_GROUP_SIZE,
   MAX_GROUPS_LIMIT,
+  MIN_GROUP_SIZE_FLOOR,
+  MIN_GROUP_SIZE_LIMIT,
   type ModelVisibility,
   type ModelVisibleOutput,
   type TurnContext,
 } from './agent-contracts';
 import { type ClassifiableColumn, detectSensitiveColumns } from './column-classification';
+import { classifyEngineError, ENGINE_ERROR_SENTENCES, ModelSafeError } from './model-safe-error';
 import type { QuerySchema } from './query-result';
 
 export function clampMaxGroups(maxGroups: number | undefined): number {
   if (maxGroups === undefined || !Number.isFinite(maxGroups)) return DEFAULT_MAX_GROUPS;
   return Math.min(MAX_GROUPS_LIMIT, Math.max(1, Math.floor(maxGroups)));
+}
+
+export function clampMinGroupSize(minGroupSize: number | undefined): number {
+  if (minGroupSize === undefined || !Number.isFinite(minGroupSize)) return DEFAULT_MIN_GROUP_SIZE;
+  return Math.min(MIN_GROUP_SIZE_LIMIT, Math.max(MIN_GROUP_SIZE_FLOOR, Math.ceil(minGroupSize)));
 }
 
 export function effectiveVisibility(
@@ -27,7 +36,8 @@ export function effectiveVisibility(
   );
   const level = scopes.every((scope) => scope.level === 'B') ? 'B' : 'A';
   const maxGroups = Math.min(...scopes.map((scope) => clampMaxGroups(scope.maxGroups)));
-  return { level, maxGroups };
+  const minGroupSize = Math.max(...scopes.map((scope) => clampMinGroupSize(scope.minGroupSize)));
+  return { level, maxGroups, minGroupSize };
 }
 
 export function sensitiveColumnNames(classifications: readonly ColumnClassification[]): string[] {
@@ -44,7 +54,12 @@ export function toAgentResultShape(
   if (visibility.level === 'A') {
     return sensitiveColumns.length > 0 ? { shape: 'aggregate', sensitiveColumns } : { shape: 'aggregate' };
   }
-  return { shape: 'groups', maxGroups: clampMaxGroups(visibility.maxGroups), sensitiveColumns };
+  return {
+    shape: 'groups',
+    maxGroups: clampMaxGroups(visibility.maxGroups),
+    minGroupSize: clampMinGroupSize(visibility.minGroupSize),
+    sensitiveColumns,
+  };
 }
 
 export function turnResultShape(
@@ -75,8 +90,11 @@ export function toDescribeOutput(schema: QuerySchema): ModelVisibleOutput {
 }
 
 export function toModelError(error: unknown): ModelVisibleOutput {
-  const message = error instanceof Error ? error.message : String(error);
-  return { ok: false, error: redactLiterals(message) };
+  if (error instanceof ModelSafeError) {
+    return { ok: false, error: `[${error.code}] ${redactLiterals(error.message)}` };
+  }
+  const code = classifyEngineError(error instanceof Error ? error.message : String(error));
+  return { ok: false, error: `[${code}] ${ENGINE_ERROR_SENTENCES[code]}` };
 }
 
 export function redactLiterals(message: string): string {

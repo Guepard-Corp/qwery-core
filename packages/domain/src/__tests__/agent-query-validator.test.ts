@@ -7,6 +7,7 @@ import {
   type AgentQueryValidation,
   validateAgentAnswer,
   validateAgentQuery,
+  validateExternalAccess,
 } from '../agent-query-validator';
 import { toModelError } from '../model-visibility';
 
@@ -81,12 +82,12 @@ describe('validateAgentQuery level B (groups) accepts', () => {
   test.each([
     'SELECT region, COUNT(*) AS n FROM customers GROUP BY region',
     'SELECT region AS r, COUNT(*) n FROM customers GROUP BY r ORDER BY n DESC LIMIT 5',
-    'SELECT region, COUNT(*) FROM customers GROUP BY 1',
-    'SELECT region, plan, AVG(amount) FROM customers GROUP BY ALL',
-    "SELECT date_trunc('month', created_at) AS m, SUM(amount) FROM t GROUP BY date_trunc('month', created_at)",
+    'SELECT region, COUNT(*) AS n FROM customers GROUP BY 1',
+    'SELECT region, plan, AVG(amount), COUNT(*) AS n FROM customers GROUP BY ALL',
+    "SELECT date_trunc('month', created_at) AS m, SUM(amount), COUNT(*) AS n FROM t GROUP BY date_trunc('month', created_at)",
     'SELECT COUNT(DISTINCT email) FROM customers',
-    'SELECT region, COUNT(*) FROM customers WHERE amount > 10 GROUP BY region HAVING COUNT(*) > 2',
-    'SELECT c.region, MAX(amount) FROM customers c JOIN orders o ON o.cid = c.id GROUP BY c.region',
+    'SELECT region, COUNT(*) AS n FROM customers WHERE amount > 10 GROUP BY region HAVING COUNT(*) > 2',
+    'SELECT c.region, MAX(amount), COUNT(o.id) AS n FROM customers c JOIN orders o ON o.cid = c.id GROUP BY c.region',
   ])('%s', (sql) => {
     expect(codeOf(validateAgentQuery(sql, groups()))).toBe('ok');
   });
@@ -146,11 +147,12 @@ describe('validateAgentAnswer', () => {
     const answer = {
       shape: 'groups' as const,
       groups: [
-        { r: 'eu', n: 1 },
-        { r: 'us', n: 2 },
+        { r: 'eu', n: 5 },
+        { r: 'us', n: 9n },
       ],
     };
-    expect(codeOf(validateAgentAnswer(answer, groups([], 2)))).toBe('ok');
+    const sql = 'SELECT r, COUNT(*) AS n FROM t GROUP BY r';
+    expect(codeOf(validateAgentAnswer(answer, groups([], 2), sql))).toBe('ok');
   });
 
   test('refuses more than maxGroups groups', () => {
@@ -202,13 +204,17 @@ describe('validateAgentQuery refuses whole-row references', () => {
 
   test('a column qualified by the table alias stays legal', () => {
     expect(
-      codeOf(validateAgentQuery('SELECT c.region, COUNT(c.id) FROM customers c GROUP BY c.region', groups())),
+      codeOf(
+        validateAgentQuery('SELECT c.region, COUNT(c.id) AS n FROM customers c GROUP BY c.region', groups()),
+      ),
     ).toBe('ok');
   });
 
   test('counting a whole row through its alias is a row reference', () => {
     expect(
-      codeOf(validateAgentQuery('SELECT c.region, COUNT(c) FROM customers c GROUP BY c.region', groups())),
+      codeOf(
+        validateAgentQuery('SELECT c.region, COUNT(c) AS n FROM customers c GROUP BY c.region', groups()),
+      ),
     ).toBe('row-reference');
   });
 });
@@ -224,7 +230,9 @@ describe('refusal reasons survive the model-error redaction', () => {
     const sql = "SELECT email, COUNT(*) FROM c WHERE email = 'bob@x.io' GROUP BY email";
     const verdict = validateAgentQuery(sql, groups());
     expect(verdict).toMatchObject({ ok: false, code: 'sensitive-group-key', column: 'email' });
-    expect(modelErrorOf(verdict)).toBe('The column `email` is sensitive and cannot be a group key.');
+    expect(modelErrorOf(verdict)).toBe(
+      '[sensitive-group-key] The column `email` is sensitive and cannot be a group key.',
+    );
   });
 
   test('a value-revealing aggregate names the sensitive column', () => {
@@ -284,7 +292,7 @@ describe('validateAgentQuery mirrors the engine statement-wide rules', () => {
       ['select sum(length(phone)) from customer where id = 42', ['sensitive-value']],
       ["select count(*) from customer u(k, mail) where mail like 'a%'", ['derived-relation']],
       ['select count(*) from generate_series(1, 3) g', ['derived-relation']],
-      ["select count(*) from read_csv('/etc/hosts')", ['derived-relation']],
+      ["select count(*) from read_csv('/etc/hosts')", ['external-access']],
       ['select count(*) from customer where extract(year from first_name) = 1', ['sensitive-value']],
       ['select count(*) from customer where profile.email is not null', ['sensitive-value']],
     ])('%s', (sql, codes) => {
@@ -303,7 +311,8 @@ describe('validateAgentQuery mirrors the engine statement-wide rules', () => {
   });
 
   test('level B groups a non-sensitive key and counts a sensitive column', () => {
-    const sql = 'select c.region, count(distinct c.email) as n from customer c group by c.region';
+    const sql =
+      'select c.region, count(distinct c.email) as emails, count(*) as n from customer c group by c.region';
     expect(codeOf(validateAgentQuery(sql, groupedGuarded))).toBe('ok');
   });
 
@@ -324,7 +333,115 @@ describe('validateAgentQuery mirrors the engine statement-wide rules', () => {
     expect(verdict).toMatchObject({ code: 'sensitive-value', column: 'email' });
     expect(toModelError(new AgentQueryRejectedError(verdict as AgentQueryRejection))).toEqual({
       ok: false,
-      error: 'The column `email` is sensitive: it may only be counted, as COUNT(email).',
+      error: '[sensitive-value] The column `email` is sensitive: it may only be counted, as COUNT(email).',
     });
+  });
+});
+
+describe('minimum group size at level B', () => {
+  const shapeWithK = (minGroupSize?: number): AgentResultShape => ({
+    shape: 'groups',
+    maxGroups: 20,
+    sensitiveColumns: [],
+    ...(minGroupSize === undefined ? {} : { minGroupSize }),
+  });
+  const grouped = 'SELECT region, COUNT(*) AS n FROM customers GROUP BY region';
+
+  test('a grouped query without an aliased row count is refused', () => {
+    expect(
+      codeOf(validateAgentQuery('SELECT region, COUNT(*) FROM customers GROUP BY region', shapeWithK())),
+    ).toBe('missing-group-count');
+  });
+
+  test('count(distinct ...) is not a row count', () => {
+    const sql = 'SELECT region, COUNT(DISTINCT plan) AS n FROM customers GROUP BY region';
+    expect(codeOf(validateAgentQuery(sql, shapeWithK()))).toBe('missing-group-count');
+  });
+
+  test('a single aggregate row needs no group count', () => {
+    expect(codeOf(validateAgentQuery('SELECT AVG(amount) FROM customers', shapeWithK()))).toBe('ok');
+  });
+
+  test.each<[Record<string, unknown>[], number | undefined, AgentQueryRejectionCode | 'ok']>([
+    [
+      [
+        { region: 'eu', n: 5 },
+        { region: 'us', n: 7 },
+      ],
+      undefined,
+      'ok',
+    ],
+    [
+      [
+        { region: 'eu', n: 5 },
+        { region: 'us', n: 4 },
+      ],
+      undefined,
+      'small-group',
+    ],
+    [
+      [
+        { region: 'eu', N: '12' },
+        { region: 'us', N: '3' },
+      ],
+      3,
+      'ok',
+    ],
+    [[{ region: 'eu', n: 2 }], 3, 'small-group'],
+    [[{ region: 'eu', n: 2 }], 1, 'ok'],
+    [[{ region: 'eu', n: 99 }], 500, 'small-group'],
+    [[{ region: 'eu' }], undefined, 'small-group'],
+  ])('groups %j with k=%p -> %s', (rows, k, code) => {
+    expect(codeOf(validateAgentAnswer({ shape: 'groups', groups: rows }, shapeWithK(k), grouped))).toBe(code);
+  });
+
+  test('an answer validated without its SQL fails closed', () => {
+    expect(codeOf(validateAgentAnswer({ shape: 'groups', groups: [{ n: 50 }] }, shapeWithK()))).toBe(
+      'missing-group-count',
+    );
+  });
+
+  test('an empty groups answer needs no count', () => {
+    expect(codeOf(validateAgentAnswer({ shape: 'groups', groups: [] }, shapeWithK()))).toBe('ok');
+  });
+});
+
+describe('external access is refused at every level', () => {
+  const plain: AgentResultShape = { shape: 'aggregate' };
+  const plainGroups: AgentResultShape = { shape: 'groups', maxGroups: 20, sensitiveColumns: [] };
+
+  test.each([
+    "select count(*) from read_csv('/etc/hosts')",
+    "select count(*) from read_text('/etc/passwd')",
+    "select count(*) from '/etc/hosts.csv'",
+    "select count(*) from glob('/home/*')",
+    "select count(*) from parquet_scan('s3://bucket/x.parquet')",
+    "select count(*) from sniff_csv('/tmp/a.csv')",
+    "select count(*) from query('select * from secrets')",
+    "select count(*) from t where name = getenv('HOME')",
+    "select count(*) from httpfs_read('https://example.test')",
+    "select count(*) from t where x in (select y from read_json('/tmp/a.json'))",
+  ])('%s', (sql) => {
+    expect(codeOf(validateAgentQuery(sql, plain))).toBe('external-access');
+    const grouped = sql.replace('select count(*)', 'select count(*) as n');
+    expect(['external-access', 'subquery']).toContain(codeOf(validateAgentQuery(grouped, plainGroups)));
+  });
+
+  test.each([
+    "select count(*) from t where trim(both 'x' from name) = 'a'",
+    'select count(*) from t where extract(year from created_at) = 2026',
+    'select count(*) from range(10) r',
+  ])('keeps %s legal', (sql) => {
+    expect(codeOf(validateAgentQuery(sql, plain))).toBe('ok');
+  });
+});
+
+describe('validateExternalAccess', () => {
+  test('refuses a file read in a present-style query', () => {
+    expect(codeOf(validateExternalAccess("SELECT * FROM read_csv('/etc/hosts')"))).toBe('external-access');
+  });
+
+  test('lets row-level present queries through', () => {
+    expect(codeOf(validateExternalAccess('SELECT c.*, to_json(c) FROM customers c'))).toBe('ok');
   });
 });

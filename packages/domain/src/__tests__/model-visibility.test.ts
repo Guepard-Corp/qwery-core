@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import type { ColumnClassification, ModelVisibility } from '../agent-contracts';
+import { ENGINE_ERROR_SENTENCES, type EngineErrorCode, ModelSafeError } from '../model-safe-error';
 import {
   clampMaxGroups,
+  clampMinGroupSize,
   effectiveVisibility,
   redactLiterals,
   toAgentResultShape,
@@ -12,8 +14,16 @@ import {
   turnResultShape,
 } from '../model-visibility';
 
-const grouped = (maxGroups = 20): ModelVisibility => ({ level: 'B', maxGroups });
-const strict = (maxGroups = 20): ModelVisibility => ({ level: 'A', maxGroups });
+const grouped = (maxGroups = 20, minGroupSize = 5): ModelVisibility => ({
+  level: 'B',
+  maxGroups,
+  minGroupSize,
+});
+const strict = (maxGroups = 20, minGroupSize = 5): ModelVisibility => ({
+  level: 'A',
+  maxGroups,
+  minGroupSize,
+});
 
 describe('effectiveVisibility', () => {
   test('keeps the organization level when nothing narrows it', () => {
@@ -76,6 +86,7 @@ describe('toAgentResultShape', () => {
     expect(toAgentResultShape(grouped(5), classifications)).toEqual({
       shape: 'groups',
       maxGroups: 5,
+      minGroupSize: 5,
       sensitiveColumns: ['customers.email'],
     });
   });
@@ -103,16 +114,37 @@ describe('model-visible outputs', () => {
     expect(toDescribeOutput(schema)).toEqual({ ok: true, columns: [{ name: 'n', type: 'BIGINT' }] });
   });
 
-  test('errors lose every quoted literal, which may hold a row value', () => {
-    const error = new Error("Conversion Error: Could not convert string 'alice@example.com' to INT32");
-    expect(toModelError(error)).toEqual({
+  test.each<[string, string]>([
+    ["Conversion Error: Could not convert string 'alice@example.com' to INT32", 'type-error'],
+    ['invalid input syntax for type integer: "alice@x.com"', 'type-error'],
+    ['ERROR: value "4111111111111111" is out of range for type integer', 'type-error'],
+    ['Malformed JSON at byte 3 of input: {"email":"alice@x.com"}', 'engine-error'],
+    ['Parser Error: syntax error at or near "FORM"', 'syntax-error'],
+    ['Binder Error: Referenced column "emial" not found in FROM clause', 'unknown-reference'],
+    ['canceling statement due to statement timeout', 'timeout'],
+    ['permission denied for table salaries', 'permission-denied'],
+  ])('an engine error never reaches the model as free text: %s', (message, code) => {
+    const output = toModelError(new Error(message));
+    expect(output).toEqual({
       ok: false,
-      error: "Conversion Error: Could not convert string '…' to INT32",
+      error: `[${code}] ${ENGINE_ERROR_SENTENCES[code as EngineErrorCode]}`,
+    });
+    expect(JSON.stringify(output)).not.toContain('alice@x.com');
+    expect(JSON.stringify(output)).not.toContain('4111111111111111');
+  });
+
+  test('non-Error throwables are classified, never echoed', () => {
+    expect(toModelError('boom "alice@x.com"')).toEqual({
+      ok: false,
+      error: `[engine-error] ${ENGINE_ERROR_SENTENCES['engine-error']}`,
     });
   });
 
-  test('non-Error throwables are stringified then redacted', () => {
-    expect(toModelError("bad 'it''s'")).toEqual({ ok: false, error: "bad '…'" });
+  test('a model-safe error keeps its code and its own text, with literals still redacted', () => {
+    expect(toModelError(new ModelSafeError('template', "Unknown column `x` near 'bob@x.io'"))).toEqual({
+      ok: false,
+      error: "[template] Unknown column `x` near '…'",
+    });
   });
 
   test('redactLiterals keeps double-quoted identifiers', () => {
@@ -132,6 +164,7 @@ describe('turnResultShape', () => {
     expect(turnResultShape(ctx, catalog)).toEqual({
       shape: 'groups',
       maxGroups: 20,
+      minGroupSize: 5,
       sensitiveColumns: ['users.email'],
     });
   });
@@ -148,6 +181,7 @@ describe('turnResultShape', () => {
     expect(turnResultShape(ctx, catalog)).toEqual({
       shape: 'groups',
       maxGroups: 20,
+      minGroupSize: 5,
       sensitiveColumns: ['users.region', 'users.email'],
     });
   });
@@ -158,6 +192,31 @@ describe('turnResultShape', () => {
     ).toEqual({
       shape: 'aggregate',
       sensitiveColumns: ['users.email'],
+    });
+  });
+});
+
+describe('minGroupSize', () => {
+  test('the largest minimum group size wins across scopes', () => {
+    expect(effectiveVisibility(grouped(20, 3), grouped(20, 10), grouped(20, 2)).minGroupSize).toBe(10);
+  });
+
+  test.each<[number | undefined, number]>([
+    [undefined, 5],
+    [Number.NaN, 5],
+    [1, 2],
+    [2.2, 3],
+    [500, 100],
+  ])('clampMinGroupSize(%p) = %p', (input, expected) => {
+    expect(clampMinGroupSize(input)).toBe(expected);
+  });
+
+  test('level B shapes carry the minimum group size', () => {
+    expect(toAgentResultShape(grouped(20, 8), [])).toEqual({
+      shape: 'groups',
+      maxGroups: 20,
+      minGroupSize: 8,
+      sensitiveColumns: [],
     });
   });
 });
