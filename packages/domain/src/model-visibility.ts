@@ -40,12 +40,11 @@ export function toAgentResultShape(
   visibility: ModelVisibility,
   classifications: readonly ColumnClassification[],
 ): AgentResultShape {
-  if (visibility.level === 'A') return { shape: 'aggregate' };
-  return {
-    shape: 'groups',
-    maxGroups: clampMaxGroups(visibility.maxGroups),
-    sensitiveColumns: sensitiveColumnNames(classifications),
-  };
+  const sensitiveColumns = sensitiveColumnNames(classifications);
+  if (visibility.level === 'A') {
+    return sensitiveColumns.length > 0 ? { shape: 'aggregate', sensitiveColumns } : { shape: 'aggregate' };
+  }
+  return { shape: 'groups', maxGroups: clampMaxGroups(visibility.maxGroups), sensitiveColumns };
 }
 
 export function turnResultShape(
@@ -58,7 +57,7 @@ export function turnResultShape(
     ...detectSensitiveColumns(catalogColumns.filter((column) => attached.has(column.datasourceId))),
   ];
   const shape = toAgentResultShape(ctx.visibility, classifications);
-  if (shape.shape === 'aggregate') return shape;
+  if (!shape.sensitiveColumns) return shape;
   return { ...shape, sensitiveColumns: [...new Set(shape.sensitiveColumns)] };
 }
 

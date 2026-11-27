@@ -37,7 +37,7 @@ export interface TurnContext {
 }
 
 export type AgentResultShape =
-  | { shape: 'aggregate' }
+  | { shape: 'aggregate'; sensitiveColumns?: string[] }
   | { shape: 'groups'; maxGroups: number; sensitiveColumns: string[] };
 
 export type AggregateAnswer =

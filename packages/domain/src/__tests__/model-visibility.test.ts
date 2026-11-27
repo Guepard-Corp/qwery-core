@@ -61,8 +61,15 @@ describe('toAgentResultShape', () => {
     { datasourceId: 'd', table: 'customers', column: 'region', sensitive: false, reason: 'user' },
   ];
 
-  test('level A asks for one aggregate row', () => {
-    expect(toAgentResultShape(strict(), classifications)).toEqual({ shape: 'aggregate' });
+  test('level A asks for one aggregate row and carries the sensitive columns', () => {
+    expect(toAgentResultShape(strict(), classifications)).toEqual({
+      shape: 'aggregate',
+      sensitiveColumns: ['customers.email'],
+    });
+  });
+
+  test('level A without a sensitive column carries no list', () => {
+    expect(toAgentResultShape(strict(), [])).toEqual({ shape: 'aggregate' });
   });
 
   test('level B carries maxGroups and only the sensitive columns', () => {
@@ -145,11 +152,12 @@ describe('turnResultShape', () => {
     });
   });
 
-  test('level A stays an aggregate whatever the catalog', () => {
+  test('level A stays an aggregate and still carries the detected columns', () => {
     expect(
       turnResultShape({ visibility: strict(), classifications: [], datasourceIds: ['d'] }, catalog),
     ).toEqual({
       shape: 'aggregate',
+      sensitiveColumns: ['users.email'],
     });
   });
 });

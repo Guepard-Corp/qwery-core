@@ -1,6 +1,7 @@
 import type { AgentResultShape, AggregateAnswer } from './agent-contracts';
 import { MAX_GROUPS_LIMIT } from './agent-contracts';
 import { AGGREGATE_FUNCTIONS, validateAggregateOnly } from './aggregate-validator';
+import { scanStatementReferences } from './sql-reference-scan';
 
 export type AgentQueryRejectionCode =
   | 'not-aggregate-only'
@@ -9,6 +10,8 @@ export type AgentQueryRejectionCode =
   | 'subquery'
   | 'select-star'
   | 'row-reference'
+  | 'derived-relation'
+  | 'sensitive-value'
   | 'window-function'
   | 'not-aggregate'
   | 'unknown-aggregate'
@@ -449,8 +452,26 @@ function validateMaxGroups(maxGroups: number): AgentQueryValidation {
   return OK;
 }
 
-export function validateAgentQuery(sql: string, shape: AgentResultShape): AgentQueryValidation {
-  const statement = sql.trim().replace(/;\s*$/, '');
+function validateStatementReferences(sql: string, sensitiveColumns: readonly string[]): AgentQueryValidation {
+  const refusal = scanStatementReferences(sql, sensitiveNameSet(sensitiveColumns));
+  if (!refusal) return OK;
+  if (refusal.code === 'row-reference') {
+    return reject('row-reference', `\`${refusal.name}\` names a whole table row, not a column.`);
+  }
+  if (refusal.code === 'derived-relation') {
+    return reject(
+      'derived-relation',
+      'With sensitive columns, only tables may be read: no WITH, subquery, table function or column alias list in FROM.',
+    );
+  }
+  return reject(
+    'sensitive-value',
+    `The column \`${refusal.column}\` is sensitive: it may only be counted, as COUNT(${refusal.column}).`,
+    refusal.column,
+  );
+}
+
+function validateShapeRules(statement: string, shape: AgentResultShape): AgentQueryValidation {
   if (shape.shape === 'aggregate') {
     const single = validateSingleStatement(statement);
     if (!single.ok) return single;
@@ -461,6 +482,13 @@ export function validateAgentQuery(sql: string, shape: AgentResultShape): AgentQ
   const maxGroups = validateMaxGroups(shape.maxGroups);
   if (!maxGroups.ok) return maxGroups;
   return validateGroupsQuery(statement, shape);
+}
+
+export function validateAgentQuery(sql: string, shape: AgentResultShape): AgentQueryValidation {
+  const statement = sql.trim().replace(/;\s*$/, '');
+  const shapeRules = validateShapeRules(statement, shape);
+  if (!shapeRules.ok) return shapeRules;
+  return validateStatementReferences(statement, shape.sensitiveColumns ?? []);
 }
 
 function isScalar(value: unknown): boolean {

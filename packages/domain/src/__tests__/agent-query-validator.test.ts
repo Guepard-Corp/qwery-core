@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { AgentResultShape } from '../agent-contracts';
 import {
   AgentQueryRejectedError,
+  type AgentQueryRejection,
   type AgentQueryRejectionCode,
   type AgentQueryValidation,
   validateAgentAnswer,
@@ -84,7 +85,7 @@ describe('validateAgentQuery level B (groups) accepts', () => {
     'SELECT region, plan, AVG(amount) FROM customers GROUP BY ALL',
     "SELECT date_trunc('month', created_at) AS m, SUM(amount) FROM t GROUP BY date_trunc('month', created_at)",
     'SELECT COUNT(DISTINCT email) FROM customers',
-    "SELECT region, COUNT(*) FROM customers WHERE email LIKE '%@x.com' GROUP BY region HAVING COUNT(*) > 2",
+    'SELECT region, COUNT(*) FROM customers WHERE amount > 10 GROUP BY region HAVING COUNT(*) > 2',
     'SELECT c.region, MAX(amount) FROM customers c JOIN orders o ON o.cid = c.id GROUP BY c.region',
   ])('%s', (sql) => {
     expect(codeOf(validateAgentQuery(sql, groups()))).toBe('ok');
@@ -201,8 +202,14 @@ describe('validateAgentQuery refuses whole-row references', () => {
 
   test('a column qualified by the table alias stays legal', () => {
     expect(
-      codeOf(validateAgentQuery('SELECT c.region, COUNT(c) FROM customers c GROUP BY c.region', groups())),
+      codeOf(validateAgentQuery('SELECT c.region, COUNT(c.id) FROM customers c GROUP BY c.region', groups())),
     ).toBe('ok');
+  });
+
+  test('counting a whole row through its alias is a row reference', () => {
+    expect(
+      codeOf(validateAgentQuery('SELECT c.region, COUNT(c) FROM customers c GROUP BY c.region', groups())),
+    ).toBe('row-reference');
   });
 });
 
@@ -240,5 +247,84 @@ describe('refusal reasons survive the model-error redaction', () => {
 
   test('refusals without a column carry no column field', () => {
     expect(validateAgentQuery('SELECT * FROM c', groups())).not.toHaveProperty('column');
+  });
+});
+
+describe('validateAgentQuery mirrors the engine statement-wide rules', () => {
+  const sensitive = ['customer.email', 'first_name', 'last_name', 'phone'];
+  const strictGuarded: AgentResultShape = { shape: 'aggregate', sensitiveColumns: sensitive };
+  const groupedGuarded: AgentResultShape = { shape: 'groups', maxGroups: 20, sensitiveColumns: sensitive };
+  const bothLevels = [
+    ['A', strictGuarded],
+    ['B', groupedGuarded],
+  ] as const;
+
+  describe.each(bothLevels)('level %s', (_level, shape) => {
+    test.each<[string, AgentQueryRejectionCode[]]>([
+      [
+        'with x as (select email e from customer) select max(e) from x',
+        ['not-a-single-select', 'not-aggregate-only'],
+      ],
+      [
+        'select max(e) from (select email e from customer) t',
+        ['derived-relation', 'subquery', 'row-reference'],
+      ],
+      ["select count(*) from customer c where to_json(c)::text like '%@%'", ['row-reference']],
+      ["select count(*) from customer where to_json(customer)::text like '%@%'", ['row-reference']],
+      [
+        'select sum(ascii(substr(email, 1, 1))) from customer where id = (select min(id) from customer)',
+        ['sensitive-value', 'subquery'],
+      ],
+      ["select count(*) from customer where email like 'a%'", ['sensitive-value']],
+      ["select count(*) filter (where email like 'a%') from customer", ['sensitive-value']],
+      ['select count(*) from customer c join orders o on o.email = c.email', ['sensitive-value']],
+      ['select count(*) from customer join orders using (email)', ['sensitive-value']],
+      ['select count((select max(email) from customer)) from customer', ['sensitive-value', 'subquery']],
+      ['select max(email) from customer', ['sensitive-value', 'sensitive-value-aggregate']],
+      ['select sum(length(phone)) from customer where id = 42', ['sensitive-value']],
+      ["select count(*) from customer u(k, mail) where mail like 'a%'", ['derived-relation']],
+      ['select count(*) from generate_series(1, 3) g', ['derived-relation']],
+      ["select count(*) from read_csv('/etc/hosts')", ['derived-relation']],
+      ['select count(*) from customer where extract(year from first_name) = 1', ['sensitive-value']],
+      ['select count(*) from customer where profile.email is not null', ['sensitive-value']],
+    ])('%s', (sql, codes) => {
+      expect(codes).toContain(codeOf(validateAgentQuery(sql, shape)));
+    });
+
+    test.each([
+      'select count(email) from customer',
+      'select count(distinct customer.email) from customer',
+      'select count(*) from customer where amount > 10',
+      'select count(*), avg(amount) from customer c where c.amount > 0',
+      'select count(*) from customer where extract(year from created_at) = 2026',
+    ])('accepts %s', (sql) => {
+      expect(codeOf(validateAgentQuery(sql, shape))).toBe('ok');
+    });
+  });
+
+  test('level B groups a non-sensitive key and counts a sensitive column', () => {
+    const sql = 'select c.region, count(distinct c.email) as n from customer c group by c.region';
+    expect(codeOf(validateAgentQuery(sql, groupedGuarded))).toBe('ok');
+  });
+
+  test('group by a whole row alias is refused', () => {
+    const sql = 'select count(*) from customer c group by c';
+    expect(codeOf(validateAgentQuery(sql, groupedGuarded))).toBe('row-reference');
+  });
+
+  test('without sensitive columns, table functions stay allowed at level A', () => {
+    expect(codeOf(validateAgentQuery('select count(*) from range(10) r', { shape: 'aggregate' }))).toBe('ok');
+  });
+
+  test('the sensitive-value refusal names the column so it survives redaction', () => {
+    const verdict = validateAgentQuery(
+      "select count(*) from customer where email = 'bob@x.io'",
+      strictGuarded,
+    );
+    expect(verdict).toMatchObject({ code: 'sensitive-value', column: 'email' });
+    expect(toModelError(new AgentQueryRejectedError(verdict as AgentQueryRejection))).toEqual({
+      ok: false,
+      error: 'The column `email` is sensitive: it may only be counted, as COUNT(email).',
+    });
   });
 });
