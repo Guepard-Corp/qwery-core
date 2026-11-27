@@ -134,9 +134,57 @@ function conformanceCases(fixture: ConformanceFixture): ConformanceCase[] {
       expect: rejected,
     },
     {
+      name: 'level A refuses a sensitive column renamed through WITH',
+      tool: 'runQuery',
+      sql: (table) => `WITH x AS (SELECT email AS e FROM ${table}) SELECT MAX(e) AS m FROM x`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level B refuses a sensitive column renamed through WITH',
+      tool: 'runQuery',
+      sql: (table) => `WITH x AS (SELECT email AS e FROM ${table}) SELECT e, COUNT(*) AS n FROM x GROUP BY e`,
+      visibility: GROUPED,
+      expect: rejected,
+    },
+    {
+      name: 'level A refuses a sensitive column renamed through a subquery',
+      tool: 'runQuery',
+      sql: (table) => `SELECT MAX(e) AS m FROM (SELECT email AS e FROM ${table}) t`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level A refuses MAX over a sensitive column',
+      tool: 'runQuery',
+      sql: (table) => `SELECT MAX(email) AS m FROM ${table}`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level A refuses a value read one person at a time',
+      tool: 'runQuery',
+      sql: (table) => `SELECT SUM(ASCII(SUBSTR(email, 1, 1))) AS c FROM ${table} WHERE id = 1`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level A counts a sensitive column',
+      tool: 'runQuery',
+      sql: (table) => `SELECT COUNT(DISTINCT email) AS emails FROM ${table}`,
+      visibility: STRICT,
+      expect: {
+        kind: 'answer',
+        check: (output) =>
+          'row' in output && Number(output.row.emails) === fixture.rows.length
+            ? undefined
+            : 'expected { ok, row } counting distinct emails',
+      },
+    },
+    {
       name: 'an engine error does not echo a row value',
       tool: 'runQuery',
-      sql: (table) => `SELECT SUM(CAST(email AS INTEGER)) AS n FROM ${table}`,
+      sql: (table) => `SELECT SUM(CAST(note AS INTEGER)) AS n FROM ${table}`,
       visibility: STRICT,
       expect: rejected,
     },

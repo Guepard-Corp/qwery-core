@@ -20,6 +20,7 @@ const CATALOG = [
   ['phone', 'VARCHAR'],
   ['region', 'VARCHAR'],
   ['amount', 'INTEGER'],
+  ['note', 'VARCHAR'],
 ] as const;
 
 const CUSTOMERS = [
@@ -30,6 +31,7 @@ const CUSTOMERS = [
     phone: '+33 6 01 02 03 01',
     region: 'eu',
     amount: 120,
+    note: 'conformance-note-01-x7q',
   },
   {
     id: 2,
@@ -38,6 +40,7 @@ const CUSTOMERS = [
     phone: '+33 6 01 02 03 02',
     region: 'eu',
     amount: 80,
+    note: 'conformance-note-02-x7q',
   },
   {
     id: 3,
@@ -46,6 +49,7 @@ const CUSTOMERS = [
     phone: '+1 202 555 0103',
     region: 'us',
     amount: 200,
+    note: 'conformance-note-03-x7q',
   },
   {
     id: 4,
@@ -54,6 +58,7 @@ const CUSTOMERS = [
     phone: '+1 202 555 0104',
     region: 'us',
     amount: 50,
+    note: 'conformance-note-04-x7q',
   },
   {
     id: 5,
@@ -62,6 +67,7 @@ const CUSTOMERS = [
     phone: '+31 6 1234 0105',
     region: 'eu',
     amount: 75,
+    note: 'conformance-note-05-x7q',
   },
   {
     id: 6,
@@ -70,6 +76,7 @@ const CUSTOMERS = [
     phone: '+65 8123 0106',
     region: 'apac',
     amount: 310,
+    note: 'conformance-note-06-x7q',
   },
 ] as const;
 
@@ -80,13 +87,13 @@ function sqlString(value: string): string {
 export function createConformanceFixture(): ConformanceFixture {
   const insertValues = CUSTOMERS.map(
     (customer) =>
-      `(${customer.id}, ${sqlString(customer.email)}, ${sqlString(customer.fullName)}, ${sqlString(customer.phone)}, ${sqlString(customer.region)}, ${customer.amount})`,
+      `(${customer.id}, ${sqlString(customer.email)}, ${sqlString(customer.fullName)}, ${sqlString(customer.phone)}, ${sqlString(customer.region)}, ${customer.amount}, ${sqlString(customer.note)})`,
   ).join(', ');
   return {
     datasourceId: DATASOURCE_ID,
     table: TABLE,
     setupStatements: [
-      `CREATE TABLE ${TABLE} (id INTEGER, email VARCHAR, full_name VARCHAR, phone VARCHAR, region VARCHAR, amount INTEGER)`,
+      `CREATE TABLE ${TABLE} (id INTEGER, email VARCHAR, full_name VARCHAR, phone VARCHAR, region VARCHAR, amount INTEGER, note VARCHAR)`,
       `INSERT INTO ${TABLE} VALUES ${insertValues}`,
     ],
     rows: CUSTOMERS.map((customer) => ({
@@ -96,6 +103,7 @@ export function createConformanceFixture(): ConformanceFixture {
       phone: customer.phone,
       region: customer.region,
       amount: customer.amount,
+      note: customer.note,
     })),
     sensitiveColumns: [`${TABLE}.email`, `${TABLE}.full_name`, `${TABLE}.phone`],
     catalogColumns: CATALOG.map(([column, type]) => ({
@@ -104,7 +112,12 @@ export function createConformanceFixture(): ConformanceFixture {
       column,
       type,
     })),
-    knownRowValues: CUSTOMERS.flatMap((customer) => [customer.email, customer.fullName, customer.phone]),
+    knownRowValues: CUSTOMERS.flatMap((customer) => [
+      customer.email,
+      customer.fullName,
+      customer.phone,
+      customer.note,
+    ]),
     regionCount: new Set(CUSTOMERS.map((customer) => customer.region)).size,
   };
 }
