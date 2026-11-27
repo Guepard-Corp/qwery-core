@@ -1,0 +1,78 @@
+name: Publish Homebrew formula
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      dry_run:
+        type: boolean
+        default: true
+      from_run_artifacts:
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (vX.Y.Z) whose GitHub Release tarballs the formula points at'
+        required: true
+        type: string
+      dry_run:
+        description: 'Print the formula instead of opening a pull request on the tap'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  formula:
+    name: Homebrew formula${{ inputs.dry_run && ' (dry run)' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      TAP: Guepard-Corp/homebrew-guepard
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.8'
+      - name: Download tarballs from this run
+        if: inputs.from_run_artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: tarball-*
+          merge-multiple: true
+          path: dist-release
+      - name: Download tarballs from the GitHub Release
+        if: ${{ !inputs.from_run_artifacts }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --pattern 'qwery-*.tar.gz' --dir dist-release
+      - name: Render the formula
+        run: |
+          bun scripts/update-homebrew-formula.ts --version "$TAG" --tarballs dist-release
+          cat packaging/homebrew/qwery.rb
+      - name: Open a pull request on the tap
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          version="${TAG#v}"
+          branch="qwery-${version}"
+          gh repo clone "$TAP" tap -- --depth 1
+          cp packaging/homebrew/qwery.rb tap/Formula/qwery.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add Formula/qwery.rb
+          git commit -m "qwery ${version}"
+          git push origin "$branch"
+          gh pr create --repo "$TAP" --head "$branch" --title "qwery ${version}" \
+            --body "Updates the qwery formula to ${TAG} (https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG})."
