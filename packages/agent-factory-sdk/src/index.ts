@@ -37,6 +37,7 @@ export { buildServerSystemPrompt } from './server-system-prompt';
 export {
   buildServerTools,
   type PresentOutput,
+  resolveResultShape,
   resultShapeFor,
   SERVER_TOOL_NAMES,
   type ServerToolName,
