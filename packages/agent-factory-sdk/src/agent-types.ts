@@ -12,6 +12,7 @@ import type {
 import type { ModelMessage } from 'ai';
 import type { AgentSpec } from './agent-spec';
 import type { BackgroundJobRegistry } from './background-jobs';
+import type { FileLocks } from './edit-tool';
 import type { AttachedDatasourceSummary, LocalAppSummary, SkillSummary } from './system-prompt';
 import type { TodoStore } from './todo-tools';
 import type { ToolRegistryDeps } from './tool-registry';
@@ -36,6 +37,10 @@ export interface AgentRunOptions {
   logger: Logger;
   onToolEvent: (event: ToolEvent) => void;
   onToken: (delta: string) => void;
+  maxSteps?: number;
+  maxRetries?: number;
+  logReportText?: boolean;
+  fileLocks?: FileLocks;
   /**
    * Fired at each tool-loop step boundary. The model emits transient status
    * narration (e.g. "Phase 1/4 - Collect: ...") before the tool calls on each

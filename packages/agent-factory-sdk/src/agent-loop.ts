@@ -4,6 +4,7 @@ import type { AgentSpec } from './agent-spec';
 import { DataAgentSpec } from './agent-spec';
 import type { AgentRunOptions, AgentRunResult, SubagentRunInfo } from './agent-types';
 import { estimateTotalTokens, makeAiSdkSummaryGenerator, runCompaction } from './compaction';
+import { createFileLocks } from './edit-tool';
 import { buildAgentTool, buildTaskStatusTool } from './subagent';
 import { buildSystemPrompt } from './system-prompt';
 import { buildTodoTools } from './todo-tools';
@@ -15,45 +16,20 @@ export type { AgentRunOptions, AgentRunResult } from './agent-types';
 /**
  * Tool-call steps the model may take per turn before the loop stops. A thorough
  * task (e.g. a full database audit) can legitimately need many tool calls, so
- * this is generous; override with `QWERY_MAX_STEPS`. When the ceiling is hit
+ * this is generous; callers override it with `maxSteps`. When the ceiling is hit
  * mid-tool-calling, {@link runAgent} runs a tool-less finalization pass so the
  * user still gets a written answer instead of an empty turn.
  */
 export const DEFAULT_MAX_STEPS = 100;
-
-function resolveMaxSteps(): number {
-  const n = Number(process.env.QWERY_MAX_STEPS);
-  return Number.isInteger(n) && n > 0 ? n : DEFAULT_MAX_STEPS;
-}
 
 /**
  * Per-request retry budget for the LLM call. The AI SDK retries retryable
  * failures (HTTP 429 rate limits, 5xx) with exponential backoff, so a long
  * multi-step audit survives a transient `too_many_requests` instead of dying
  * mid-run — the backoff also lets a per-minute token quota recover. Higher than
- * the SDK default of 2; override with `QWERY_MAX_RETRIES`.
+ * the SDK default of 2; callers override it with `maxRetries`.
  */
 export const DEFAULT_MAX_RETRIES = 5;
-
-export function resolveMaxRetries(): number {
-  const raw = process.env.QWERY_MAX_RETRIES;
-  if (raw === undefined) return DEFAULT_MAX_RETRIES;
-  const n = Number(raw);
-  // Allow 0 to disable retries explicitly; reject NaN/negative.
-  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_RETRIES;
-}
-
-/**
- * Debug switch: when truthy, the run-completion log events
- * (`agent.run.done` / `agent.run.aborted`) carry the full assistant `text`
- * in addition to `textLen`, so the verbatim report can be recovered from
- * the log. Off by default — the report can be large and may contain
- * datasource-derived content, so we only emit it when explicitly asked.
- */
-function shouldLogReportText(): boolean {
-  const raw = process.env.QWERY_DEBUG_REPORT_TEXT?.trim().toLowerCase();
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
-}
 
 /**
  * Apply an agent's per-agent `reasoningEffort` override onto the provider's
@@ -107,9 +83,10 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
 
   logger.info('agent.run.start', { messageCount: opts.messages.length, agent: agent.id });
   const startedAt = Date.now();
-  const maxSteps = resolveMaxSteps();
-  const maxRetries = resolveMaxRetries();
-  const logReportText = shouldLogReportText();
+  const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
+  const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const logReportText = opts.logReportText ?? false;
+  const fileLocks = opts.fileLocks ?? createFileLocks();
 
   // Pre-turn compaction. We estimate the incoming prompt size and, if it
   // crosses the threshold, prune + summarize before kicking off streamText.
@@ -158,6 +135,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
     getAttachedDatasource: opts.getAttachedDatasource,
     revealDatasourceSecrets: opts.revealDatasourceSecrets,
     preferSourceEngine: agent.prefersSourceEngine,
+    fileLocks,
     onEvent: (event) => {
       logger.info(`tool.${event.status}`, {
         id: event.id,
@@ -185,7 +163,8 @@ export async function runAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
     const agentTool = buildAgentTool(
       subagents,
       {
-        runAgent,
+        runAgent: (subagentOpts) =>
+          runAgent({ maxSteps, maxRetries, logReportText, fileLocks, ...subagentOpts }),
         compute,
         llm,
         logger,
