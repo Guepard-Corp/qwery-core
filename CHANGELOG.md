@@ -34,6 +34,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.2.7] - 2026-11-27
+
+### Added
+- Minimum group size at the grouped level: a grouped `runQuery` projects `COUNT(*) AS <name>`, and an answer holding a group under `minGroupSize` rows (default 5, 2–100) is refused (`small-group`). `minGroupSize` is read from the CLI config, globally and per datasource.
+- `validateExternalAccess` and the `external-access` refusal.
+- `ModelSafeError` and stable engine error codes (`timeout`, `cancelled`, `permission-denied`, `type-error`, `syntax-error`, `unknown-reference`, `engine-error`).
+
+### Changed
+- The CLI `runQuery` enforces the configured visibility exactly like the server profile: shape from `modelVisibility`, `maxGroups`, `minGroupSize` and `columnTags` plus the detector over the attached catalog, then query and answer validation.
+- `validateAgentAnswer(answer, shape, sql)` takes the statement to find the group count.
+
+### Security
+- Agent queries may not read files or the network (`read_*`, `glob`, `http*`, `*_scan`, `sniff_csv`, `query`, `getenv`, a file literal in `FROM`, ...) at any level, in `runQuery`, `describeQuery` and `present`.
+- Engine errors reach the model as `[code] sentence` only; engine messages that quote values (for example in double quotes) no longer reach it. The detail stays in the local UI and logs.
+- The server profile now sends the sensitive columns at level A too.
+
+## [0.2.6] - 2026-11-27
+
+### Changed
+- The aggregate result shape carries the sensitive columns (`sensitiveColumns`, optional), so level A guards them too.
+
+### Security
+- At both levels a sensitive column may only be the direct argument of `COUNT`, anywhere in the statement; whole-row references (`to_json(c)`, `GROUP BY c`) are refused; with sensitive columns, `FROM` reads plain tables only (no `WITH`, subquery, table function or column alias list). Closes renaming bypasses such as `WITH x AS (SELECT email e FROM t) SELECT MAX(e) FROM x` and value inference such as `WHERE email LIKE 'a%'`.
+
+## [0.2.5] - 2026-11-27
+
+### Fixed
+- Refusals name the offending column in backticks, so it survives the redaction of quoted literals; column refusals also carry a structured `column` field.
+
+## [0.2.4] - 2026-11-27
+
+### Added
+- Model visibility levels: strict (one row of aggregates) and grouped (`GROUP BY` on non-sensitive columns, at most `maxGroups` rows), with the strictest of organization, project and datasource winning; CLI config keys `modelVisibility`, `maxGroups` and `datasourceVisibility` (overrides may only narrow, `columnTags` mark columns).
+- A built-in detector of personal-data columns by name and type.
+- `createAgentRuntime` with a `cli` and a `server` tool profile, the `AgentCompute` port and `createDuckDBAgentCompute`.
+- `@qwery/conformance`: a recording fake model, `assertNoRowLevelData` and `runAgentComputeConformance` for any `AgentCompute` adapter.
+- The libraries are built to `dist` and published to npm under `@qwery`; the CLI ships as an npm package and a Homebrew formula, and package-managed installs are updated by their package manager.
+
+### Security
+- The server profile merges the detector over the attached catalog with the provided classifications, so an empty classification list no longer lets `GROUP BY email` through, and falls back to the strict level when the catalog is unavailable.
+- The query validator refuses comments, dollar-quoted and escape strings, unbalanced parentheses, extra statements and window functions.
+
 ## [0.1.0] - 2025-11-11
 
 ### Added
