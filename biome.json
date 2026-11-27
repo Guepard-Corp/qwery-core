@@ -7,7 +7,14 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["apps/**/src/**", "packages/**/src/**", "scripts/**", "tooling/**", "evals/src/**"]
+    "includes": [
+      "apps/**/src/**",
+      "packages/**/src/**",
+      "scripts/**",
+      "tooling/**",
+      "packaging/**",
+      "evals/src/**"
+    ]
   },
   "formatter": {
     "enabled": true,
@@ -62,7 +69,7 @@
   },
   "overrides": [
     {
-      "includes": ["scripts/**", "tooling/**"],
+      "includes": ["scripts/**", "tooling/**", "packaging/**"],
       "linter": {
         "rules": {
           "suspicious": {

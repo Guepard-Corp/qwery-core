@@ -69,6 +69,8 @@
     "diag": "bun run scripts/diag.ts",
     "build": "turbo run build",
     "build:release": "bun run scripts/build-release.ts",
+    "stage:npm": "bun run scripts/stage-npm-libraries.ts",
+    "stage:npm-cli": "bun run scripts/stage-npm-cli.ts",
     "typecheck": "tsc -b",
     "lint": "biome check",
     "lint:fix": "biome check --write",
