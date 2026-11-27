@@ -1,3 +1,4 @@
+export * from './agent-contracts';
 export * from './aggregate-validator';
 export * from './common';
 export * from './datasource-meta';
