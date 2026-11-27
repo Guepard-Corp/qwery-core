@@ -25,6 +25,7 @@ import { readAgentLimits } from './infra/agent-limits';
 import { createFileConfigStore } from './infra/config';
 import { createAttachedDatasourcesRegistry } from './infra/datasources';
 import { createFileLogger } from './infra/logger';
+import { qweryDatabasePath } from './infra/qwery-home';
 import { createSecretVault } from './infra/secret-vault';
 import { getAnonymousId } from './infra/telemetry';
 import { createUpdater } from './infra/updater';
@@ -47,7 +48,7 @@ const telemetry = createTelemetry({ serviceName: 'qwery-cli', distinctId: getAno
 // adapter so the adapter depends on no other adapter (ADR #35). The master key
 // lives in the OS keyring (file fallback), migrating any legacy on-disk key.
 const vault = createSecretVault();
-const persistence = createSqlitePersistence({ vault });
+const persistence = createSqlitePersistence({ vault, dbPath: qweryDatabasePath() });
 const compute = createDuckDBCompute();
 const branching = createGfsBranching();
 const attachedDatasources = createAttachedDatasourcesRegistry({

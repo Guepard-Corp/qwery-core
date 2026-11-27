@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ISecretVault } from '@qwery/domain';
+import { qweryHome } from './qwery-home';
 
 const PREFIX = 'enc:v1:';
 const ALGO = 'aes-256-gcm';
@@ -227,7 +227,7 @@ export class SecretVault implements ISecretVault {
 }
 
 export function defaultMasterKeyPath(): string {
-  return process.env.QWERY_MASTER_KEY_PATH ?? path.join(homedir(), '.qwery', '.master.key');
+  return process.env.QWERY_MASTER_KEY_PATH ?? path.join(qweryHome(), '.master.key');
 }
 
 export interface CreateSecretVaultOptions {
