@@ -41,7 +41,29 @@ export function isNewer(latest: string, current: string): boolean {
   return false;
 }
 
-export type StageAction = 'up-to-date' | 'already-staged' | 'stage' | 'unknown';
+export type StageAction = 'up-to-date' | 'already-staged' | 'stage' | 'package-managed' | 'unknown';
+
+export type InstallSource = 'standalone' | 'npm' | 'bun' | 'homebrew';
+
+const PACKAGE_MANAGED_SOURCES: readonly InstallSource[] = ['npm', 'bun', 'homebrew'];
+
+export function installSourceFromEnv(env: NodeJS.ProcessEnv = process.env): InstallSource {
+  const declared = env.QWERY_INSTALL_SOURCE as InstallSource | undefined;
+  return declared && PACKAGE_MANAGED_SOURCES.includes(declared) ? declared : 'standalone';
+}
+
+export function upgradeCommand(source: InstallSource): string | undefined {
+  switch (source) {
+    case 'npm':
+      return 'npm install -g qwery@latest';
+    case 'bun':
+      return 'bun add -g qwery@latest';
+    case 'homebrew':
+      return 'brew upgrade qwery';
+    default:
+      return undefined;
+  }
+}
 
 /** Decides what to do for one artifact, given the three known versions. */
 export function planStage(input: { current?: string; latest?: string; staged?: string }): StageAction {
@@ -83,6 +105,7 @@ export interface UpdateOutcome {
   current?: string;
   latest?: string;
   action: StageAction | 'failed';
+  upgradeCommand?: string;
 }
 
 export interface UpdaterDeps {
@@ -96,6 +119,7 @@ export interface UpdaterDeps {
   /** Release-host bases, overridable for local e2e (default: public GitHub). */
   apiBase?: string;
   downloadBase?: string;
+  installSource?: InstallSource;
 }
 
 export interface Updater {
@@ -151,6 +175,8 @@ export function createUpdater(deps: UpdaterDeps = {}): Updater {
   const log = deps.logger;
   const apiBase = deps.apiBase ?? process.env.QWERY_UPDATE_API_BASE ?? 'https://api.github.com';
   const downloadBase = deps.downloadBase ?? process.env.QWERY_UPDATE_DL_BASE ?? 'https://github.com';
+  const source = deps.installSource ?? installSourceFromEnv();
+  const isPackageManaged = source !== 'standalone';
 
   const specs: ArtifactSpec[] = [
     {
@@ -235,6 +261,16 @@ export function createUpdater(deps: UpdaterDeps = {}): Updater {
         const current = (await spec.current()) ?? undefined;
         const latest = await fetchLatestVersion(spec.repo, fetchImpl, apiBase);
         const action = planStage({ current, latest, staged: stagedVersion(spec.app) });
+        if (isPackageManaged && (action === 'stage' || action === 'already-staged')) {
+          outcomes.push({
+            app: spec.app,
+            current,
+            latest,
+            action: 'package-managed',
+            upgradeCommand: spec.app === 'qwery' ? upgradeCommand(source) : undefined,
+          });
+          continue;
+        }
         if (action !== 'stage') {
           outcomes.push({ app: spec.app, current, latest, action });
           continue;

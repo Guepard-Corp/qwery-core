@@ -26,3 +26,8 @@ export function getAppVersion(): string | undefined {
   }
   return undefined;
 }
+
+export function versionFlagOutput(args: readonly string[], version: string | undefined): string | undefined {
+  if (!args.includes('--version')) return undefined;
+  return `qwery ${version ?? 'dev'}`;
+}

@@ -35,6 +35,7 @@
     "duckdb"
   ],
   "private": false,
+  "packageManager": "bun@1.3.8",
   "workspaces": [
     "apps/cli",
     "apps/e2e",
@@ -67,7 +68,10 @@
     "start": "bun apps/cli/src/main.tsx",
     "dev": "bun --watch apps/cli/src/main.tsx",
     "diag": "bun run scripts/diag.ts",
+    "build": "turbo run build",
     "build:release": "bun run scripts/build-release.ts",
+    "stage:npm": "bun run scripts/stage-npm-libraries.ts",
+    "stage:npm-cli": "bun run scripts/stage-npm-cli.ts",
     "typecheck": "tsc -b",
     "lint": "biome check",
     "lint:fix": "biome check --write",

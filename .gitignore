@@ -6,6 +6,7 @@ node_modules/
 .DS_Store
 dist/
 dist-release/
+dist-npm/
 
 # Coverage reports (bun test --coverage, lcov-viewer)
 coverage/

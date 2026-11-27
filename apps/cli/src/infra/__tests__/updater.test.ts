@@ -2,7 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createUpdater, isNewer, parseSemver, planStage, platformTriple, tarballName } from '../updater';
+import {
+  createUpdater,
+  installSourceFromEnv,
+  isNewer,
+  parseSemver,
+  planStage,
+  platformTriple,
+  tarballName,
+  upgradeCommand,
+} from '../updater';
 
 describe('semver helpers', () => {
   test('parseSemver strips v and trailing suffixes', () => {
@@ -38,6 +47,25 @@ describe('planStage', () => {
 
   test('is already-staged when the staged version covers latest', () => {
     expect(planStage({ current: '0.1.0', latest: '0.2.0', staged: '0.2.0' })).toBe('already-staged');
+  });
+});
+
+describe('install source', () => {
+  test('a launcher or formula marks the install as package-managed', () => {
+    expect(installSourceFromEnv({ QWERY_INSTALL_SOURCE: 'npm' })).toBe('npm');
+    expect(installSourceFromEnv({ QWERY_INSTALL_SOURCE: 'homebrew' })).toBe('homebrew');
+  });
+
+  test('an unmarked or unknown source is the standalone installer', () => {
+    expect(installSourceFromEnv({})).toBe('standalone');
+    expect(installSourceFromEnv({ QWERY_INSTALL_SOURCE: 'apt' })).toBe('standalone');
+  });
+
+  test('each package manager has its own upgrade command', () => {
+    expect(upgradeCommand('npm')).toBe('npm install -g qwery@latest');
+    expect(upgradeCommand('bun')).toBe('bun add -g qwery@latest');
+    expect(upgradeCommand('homebrew')).toBe('brew upgrade qwery');
+    expect(upgradeCommand('standalone')).toBeUndefined();
   });
 });
 
@@ -86,6 +114,50 @@ describe('createUpdater.checkAndStage', () => {
   };
 
   const skipIfUnsupported = platformTriple() === undefined;
+
+  test('a package-managed install points at its package manager and stages nothing', async () => {
+    let downloads = 0;
+    const countingFetch = (async (url: string | URL) => {
+      if (String(url).endsWith('.tar.gz')) downloads += 1;
+      return fetchImpl(url);
+    }) as unknown as typeof fetch;
+    const updater = createUpdater({
+      root,
+      fetchImpl: countingFetch,
+      extract,
+      currentGfsVersion: async () => '0.1.13',
+      installSource: 'homebrew',
+    });
+
+    const outcomes = await updater.checkAndStage();
+
+    expect(outcomes.find((o) => o.app === 'qwery')).toEqual({
+      app: 'qwery',
+      current: '0.1.0',
+      latest: '0.2.0',
+      action: 'package-managed',
+      upgradeCommand: 'brew upgrade qwery',
+    });
+    expect(outcomes.find((o) => o.app === 'gfs')?.action).toBe('package-managed');
+    expect(outcomes.find((o) => o.app === 'gfs')?.upgradeCommand).toBeUndefined();
+    expect(downloads).toBe(0);
+    expect(existsSync(join(root, 'staged'))).toBe(false);
+  });
+
+  test('a package-managed install that is current reports up to date', async () => {
+    process.env.QWERY_VERSION = '0.2.0';
+    const updater = createUpdater({
+      root,
+      fetchImpl,
+      extract,
+      currentGfsVersion: async () => '0.1.14',
+      installSource: 'npm',
+    });
+
+    const outcomes = await updater.checkAndStage();
+
+    expect(outcomes.every((o) => o.action === 'up-to-date')).toBe(true);
+  });
 
   test.skipIf(skipIfUnsupported)('stages both artifacts, then is idempotent', async () => {
     const warnings: string[] = [];

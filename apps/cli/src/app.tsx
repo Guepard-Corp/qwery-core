@@ -87,6 +87,10 @@ function formatUpdate(o: UpdateOutcome): string {
     case 'stage':
     case 'already-staged':
       return `${o.app}: ${o.latest} ready — restart to apply (current ${o.current ?? 'unknown'})`;
+    case 'package-managed':
+      return o.upgradeCommand
+        ? `${o.app}: ${o.latest} available — upgrade with \`${o.upgradeCommand}\` (current ${o.current ?? 'unknown'})`
+        : `${o.app}: ${o.latest} available — upgrade it with the tool that installed it`;
     case 'up-to-date':
       return `${o.app}: up to date (${o.current ?? 'unknown'})`;
     case 'failed':

@@ -1,11 +1,37 @@
 {
   "name": "@qwery/extension-s3",
   "version": "0.0.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Guepard-Corp/qwery-core.git",
+    "directory": "packages/extensions/s3"
+  },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./driver": "./src/driver.ts",
-    "./schema": "./src/schema.ts"
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./driver": {
+      "bun": "./src/driver.ts",
+      "types": "./dist/driver.d.ts",
+      "import": "./dist/driver.js"
+    },
+    "./schema": {
+      "bun": "./src/schema.ts",
+      "types": "./dist/schema.d.ts",
+      "import": "./dist/schema.js"
+    }
+  },
+  "files": ["dist", "!dist/**/*.map"],
+  "scripts": {
+    "build": "bun ../../../tooling/build-package.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "dependencies": {
     "@qwery/domain": "workspace:*",
