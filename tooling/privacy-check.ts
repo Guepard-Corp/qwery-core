@@ -34,6 +34,7 @@ export interface Finding {
 /** Source files the static checks inspect, relative to the repo root. */
 export const PATHS = {
   tools: 'packages/agent-factory-sdk/src/tools.ts',
+  serverTools: 'packages/agent-factory-sdk/src/server-tools.ts',
   computeDuckdb: 'packages/adapters/compute-duckdb/src/index.ts',
   telemetryActions: 'apps/cli/src/infra/telemetry-actions.ts',
   dbAudit: 'packages/agent-factory-sdk/src/tools/db-audit.ts',
@@ -162,7 +163,55 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
   // data table's rows". These guards pin that structurally; see ADR #28.
   collectAuditFindings(load, findings);
 
+  // --- Static check 7: the server tool profile (RFC 021) keeps the same boundary over AgentCompute.
+  collectServerToolFindings(load(PATHS.serverTools), findings);
+
   return findings;
+}
+
+function toolBlock(source: string, name: string): string | undefined {
+  return source.match(new RegExp(`\\b${name}:\\s*tool\\(\\{[\\s\\S]*?\\n    \\}\\),`))?.[0];
+}
+
+function collectServerToolFindings(serverTools: string, findings: Finding[]): void {
+  const runQuery = toolBlock(serverTools, 'runQuery');
+  const validatorAt = runQuery?.search(/validateAggregateOnly\s*\(\s*sql\s*\)/) ?? -1;
+  const computeAt = runQuery?.search(/agentCompute\.runSql\s*\(/) ?? -1;
+  if (validatorAt < 0 || computeAt < 0 || validatorAt > computeAt) {
+    findings.push({
+      rule: 'server.runQuery.validate-first',
+      message: 'server `runQuery` must call validateAggregateOnly(sql) before agentCompute.runSql.',
+    });
+  }
+
+  const present = toolBlock(serverTools, 'present');
+  if (!present || !/toModelOutput:[\s\S]*modelOutputForPresent\(output\)/.test(present)) {
+    findings.push({
+      rule: 'server.present.model-output',
+      message: 'server `present` must map its output to the model through modelOutputForPresent.',
+    });
+  }
+  const mapper = serverTools.match(/function modelOutputForPresent\([\s\S]*?\n\}/)?.[0] ?? '';
+  const successReturns = [...mapper.matchAll(/return\s*\{([^}]*)\}/g)].map((m) => (m[1] ?? '').trim());
+  if (
+    successReturns.length !== 1 ||
+    !/^ok:\s*true,\s*rowCount:\s*output\.rowCount$/.test(successReturns[0] ?? '')
+  ) {
+    findings.push({
+      rule: 'server.present.row-count-only',
+      message: 'modelOutputForPresent must return only { ok: true, rowCount: output.rowCount } on success.',
+    });
+  }
+
+  if (
+    /from '\.\/(system-tools|edit-tool)'/.test(serverTools) ||
+    /\b(bash|read|write|edit):\s*tool\(/.test(serverTools)
+  ) {
+    findings.push({
+      rule: 'server.no-host-tools',
+      message: 'server-tools.ts must not expose or import host tools (bash/read/write/edit).',
+    });
+  }
 }
 
 function collectAuditFindings(load: (rel: string) => string, findings: Finding[]): void {

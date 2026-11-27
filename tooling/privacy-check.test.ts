@@ -114,4 +114,44 @@ describe('privacy-check static invariants', () => {
     );
     expect(rules(findings)).toContain('runQuery.aggregate-validator');
   });
+
+  describe('server tool profile', () => {
+    test('flags a runQuery that reaches AgentCompute without the aggregate validator', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace(
+            /const check = validateAggregateOnly\(sql\);\s*if \(!check\.ok\) throw new Error\(check\.reason\);/,
+            '',
+          ),
+        ),
+      );
+      expect(rules(findings)).toContain('server.runQuery.validate-first');
+    });
+
+    test('flags a present without a model output mapping', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) => src.replace(/toModelOutput:[\s\S]*?\}\),\n/, '')),
+      );
+      expect(rules(findings)).toContain('server.present.model-output');
+    });
+
+    test('flags a present model output that carries rows', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace(
+            'rowCount: output.rowCount }',
+            "rowCount: output.rowCount, rows: 'rows' in output ? output.rows : [] }",
+          ),
+        ),
+      );
+      expect(rules(findings)).toContain('server.present.row-count-only');
+    });
+
+    test('flags host tools in the server profile', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) => `import { runBash } from './system-tools';\n${src}`),
+      );
+      expect(rules(findings)).toContain('server.no-host-tools');
+    });
+  });
 });
