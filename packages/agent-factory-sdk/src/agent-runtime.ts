@@ -3,16 +3,20 @@ import {
   convertToModelMessages,
   createUIMessageStream,
   type LanguageModel,
+  type ModelMessage,
   stepCountIs,
   streamText,
   type ToolSet,
   type UIMessage,
   type UIMessageChunk,
+  type UIMessageStreamWriter,
 } from 'ai';
 import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_STEPS, runAgent, withAgentReasoningEffort } from './agent-loop';
 import { type AgentSpec, DataAgentSpec } from './agent-spec';
 import type { AgentRunOptions, AgentRunResult } from './agent-types';
+import { estimateTotalTokens, makeAiSdkSummaryGenerator, runCompaction } from './compaction';
 import { createFileLocks } from './edit-tool';
+import { buildServerSystemPrompt } from './server-system-prompt';
 import { buildServerTools, type TurnCatalog } from './server-tools';
 import { buildSystemPrompt } from './system-prompt';
 import { buildTools } from './tools';
@@ -32,6 +36,8 @@ export interface ServerAgentRuntimeOptions extends AgentRuntimeBaseOptions {
   agentCompute: AgentCompute;
   catalogFor?: (ctx: TurnContext) => TurnCatalog;
   systemPromptFor?: (ctx: TurnContext) => string;
+  contextLimit?: number;
+  compactionReserved?: number;
 }
 
 export interface CliAgentRuntimeOptions extends AgentRuntimeBaseOptions {
@@ -65,6 +71,43 @@ interface TurnStreamInput {
   logger: Logger;
   maxSteps: number;
   maxRetries: number;
+  contextLimit?: number;
+  compactionReserved?: number;
+}
+
+type TurnWriter = UIMessageStreamWriter<UIMessage>;
+
+async function compactTurnMessages(
+  input: TurnStreamInput,
+  messages: ModelMessage[],
+  writer: TurnWriter,
+): Promise<ModelMessage[]> {
+  if (!input.contextLimit || input.contextLimit <= 0) return messages;
+  const promptTokens = estimateTotalTokens(messages);
+  const compaction = await runCompaction({
+    messages,
+    promptTokens,
+    contextLimit: input.contextLimit,
+    reserved: input.compactionReserved,
+    summaryGenerator: makeAiSdkSummaryGenerator(input.llm.getModel() as LanguageModel),
+  });
+  if (compaction.phase === 'none') return messages;
+  input.logger.info('agent.compaction', {
+    conversationId: input.ctx.conversationId,
+    phase: compaction.phase,
+    savedTokens: compaction.savedTokens,
+    promptTokensBefore: promptTokens,
+  });
+  writer.write({
+    type: 'data-compaction',
+    transient: true,
+    data: { phase: compaction.phase, summary: compaction.summary, savedTokens: compaction.savedTokens },
+  });
+  return compaction.messages;
+}
+
+export function finalizationPrompt(maxSteps: number): string {
+  return `You reached the ${maxSteps}-step tool-call limit. Do not call any more tools. Summarize the findings you have gathered and give your final answer now.`;
 }
 
 function streamTurn(input: TurnStreamInput): ReadableStream<UIMessageChunk> {
@@ -73,21 +116,24 @@ function streamTurn(input: TurnStreamInput): ReadableStream<UIMessageChunk> {
     input.llm.getProviderOptions?.(),
     input.agent.reasoningEffort,
   );
+  const providerOptionsArg = providerOptions
+    ? { providerOptions: providerOptions as Parameters<typeof streamText>[0]['providerOptions'] }
+    : {};
+  const onError = () => TURN_FAILED_MESSAGE;
   return createUIMessageStream({
     execute: async ({ writer }) => {
       logger.info('agent.turn.start', {
         conversationId: ctx.conversationId,
         messageCount: input.messages.length,
       });
-      const messages = await convertToModelMessages(input.messages, {
+      const converted = await convertToModelMessages(input.messages, {
         tools: input.tools,
         ignoreIncompleteToolCalls: true,
       });
+      const messages = await compactTurnMessages(input, converted, writer);
       const result = streamText({
         model: input.llm.getModel() as LanguageModel,
-        ...(providerOptions
-          ? { providerOptions: providerOptions as Parameters<typeof streamText>[0]['providerOptions'] }
-          : {}),
+        ...providerOptionsArg,
         system: input.system,
         messages,
         tools: input.tools,
@@ -95,7 +141,33 @@ function streamTurn(input: TurnStreamInput): ReadableStream<UIMessageChunk> {
         maxRetries: input.maxRetries,
         abortSignal: ctx.signal,
       });
-      writer.merge(result.toUIMessageStream({ onError: () => TURN_FAILED_MESSAGE }));
+      writer.merge(result.toUIMessageStream({ onError, sendFinish: false }));
+
+      const steps = await result.steps;
+      const lastStep = steps.at(-1);
+      const hitStepLimit =
+        steps.length >= input.maxSteps &&
+        (lastStep?.toolCalls.length ?? 0) > 0 &&
+        (lastStep?.text.trim() ?? '') === '';
+      if (!hitStepLimit || ctx.signal?.aborted) {
+        writer.write({ type: 'finish' });
+        return;
+      }
+      logger.info('agent.turn.finalize', { conversationId: ctx.conversationId, maxSteps: input.maxSteps });
+      const priorMessages = (await result.response).messages;
+      const finalize = streamText({
+        model: input.llm.getModel() as LanguageModel,
+        ...providerOptionsArg,
+        system: input.system,
+        maxRetries: input.maxRetries,
+        abortSignal: ctx.signal,
+        messages: [
+          ...messages,
+          ...priorMessages,
+          { role: 'user', content: finalizationPrompt(input.maxSteps) },
+        ],
+      });
+      writer.merge(finalize.toUIMessageStream({ onError, sendStart: false }));
     },
     onError: (error) => {
       logger.error('agent.turn.error', {
@@ -123,9 +195,21 @@ function createServerRuntime(options: ServerAgentRuntimeOptions): AgentRuntime {
         catalog: options.catalogFor?.(ctx) ?? {},
         logger: options.logger,
       });
-      const system = options.systemPromptFor?.(ctx) ?? defaultSystemPrompt(agent);
-      const { llm, logger } = options;
-      return streamTurn({ ctx, messages, tools, system, llm, agent, logger, maxSteps, maxRetries });
+      const system = options.systemPromptFor?.(ctx) ?? buildServerSystemPrompt(ctx);
+      const { llm, logger, contextLimit, compactionReserved } = options;
+      return streamTurn({
+        ctx,
+        messages,
+        tools,
+        system,
+        llm,
+        agent,
+        logger,
+        maxSteps,
+        maxRetries,
+        contextLimit,
+        compactionReserved,
+      });
     },
   };
 }

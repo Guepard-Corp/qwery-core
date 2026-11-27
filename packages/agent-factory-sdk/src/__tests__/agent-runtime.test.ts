@@ -10,7 +10,8 @@ import {
 } from '@qwery/domain';
 import type { UIMessage, UIMessageChunk } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
-import { createAgentRuntime, TURN_FAILED_MESSAGE } from '../agent-runtime';
+import { createAgentRuntime, finalizationPrompt, TURN_FAILED_MESSAGE } from '../agent-runtime';
+import { buildServerSystemPrompt } from '../server-system-prompt';
 import { buildServerTools, resultShapeFor, SERVER_TOOL_NAMES } from '../server-tools';
 
 const silentLogger: Logger = {
@@ -325,12 +326,14 @@ describe('createAgentRuntime — server profile', () => {
     for (const part of errors) expect(part).toMatchObject({ errorText: TURN_FAILED_MESSAGE });
   });
 
-  test('maxSteps from options bounds the loop', async () => {
-    const recording = recordingModel([
-      { toolName: 'describeQuery', input: { sql: 'SELECT 1' } },
-      { toolName: 'describeQuery', input: { sql: 'SELECT 2' } },
-      { toolName: 'describeQuery', input: { sql: 'SELECT 3' } },
-    ]);
+  test('hitting maxSteps mid tool calling runs a tool-less pass that writes the final answer', async () => {
+    const recording = recordingModel(
+      [
+        { toolName: 'describeQuery', input: { sql: 'SELECT 1' } },
+        { toolName: 'describeQuery', input: { sql: 'SELECT 2' } },
+      ],
+      'final answer',
+    );
     const { compute } = stubAgentCompute('a');
     const runtime = createAgentRuntime({
       toolProfile: 'server',
@@ -339,8 +342,109 @@ describe('createAgentRuntime — server profile', () => {
       logger: silentLogger,
       maxSteps: 2,
     });
-    await collect(runtime.runTurn(turnContext(), [userMessage('hi')]));
+    const parts = await collect(runtime.runTurn(turnContext(), [userMessage('hi')]));
+
+    expect(recording.prompts).toHaveLength(3);
+    expect(recording.toolNames[2]).toEqual([]);
+    expect(JSON.stringify(recording.prompts[2])).toContain(finalizationPrompt(2));
+    expect(parts.some((part) => part.type === 'text-delta' && part.delta === 'final answer')).toBe(true);
+    expect(parts.filter((part) => part.type === 'start')).toHaveLength(1);
+    expect(parts.filter((part) => part.type === 'finish')).toHaveLength(1);
+    expect(parts.at(-1)?.type).toBe('finish');
+  });
+
+  test('no finalization pass when the turn ends before maxSteps', async () => {
+    const recording = recordingModel([{ toolName: 'describeQuery', input: { sql: 'SELECT 1' } }]);
+    const { compute } = stubAgentCompute('a');
+    const runtime = createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: compute,
+      llm: llmOf(recording.model),
+      logger: silentLogger,
+      maxSteps: 5,
+    });
+    const parts = await collect(runtime.runTurn(turnContext(), [userMessage('hi')]));
     expect(recording.prompts).toHaveLength(2);
+    expect(JSON.stringify(recording.prompts)).not.toContain('tool-call limit');
+    expect(parts.filter((part) => part.type === 'finish')).toHaveLength(1);
+  });
+
+  test('compacts an oversized history before calling the model', async () => {
+    const prompts: unknown[] = [];
+    const model = new MockLanguageModelV3({
+      doGenerate: async () => ({
+        content: [{ type: 'text', text: 'rolling summary' }],
+        finishReason: 'stop',
+        usage,
+        warnings: [],
+      }),
+      doStream: async (options) => {
+        prompts.push(options.prompt);
+        return {
+          stream: chunks([
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't' },
+            { type: 'text-delta', id: 't', delta: 'after compaction' },
+            { type: 'text-end', id: 't' },
+            { type: 'finish', finishReason: 'stop', usage },
+          ]),
+        };
+      },
+    });
+    const { compute } = stubAgentCompute('a');
+    const runtime = createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: compute,
+      llm: llmOf(model),
+      logger: silentLogger,
+      contextLimit: 5_000,
+    });
+    const longBlob = 'x'.repeat(20_000);
+    const history: UIMessage[] = [
+      userMessage(longBlob),
+      { id: 'a-1', role: 'assistant', parts: [{ type: 'text', text: longBlob }] },
+      userMessage('and now?'),
+    ];
+    const parts = await collect(runtime.runTurn(turnContext(), history));
+
+    expect(parts.some((part) => part.type === 'data-compaction')).toBe(true);
+    expect(parts.some((part) => part.type === 'text-delta' && part.delta === 'after compaction')).toBe(true);
+    expect(JSON.stringify(prompts[0]).length).toBeLessThan(2 * longBlob.length);
+  });
+
+  test('the default server prompt names only server tools and the visibility rules', async () => {
+    const recording = recordingModel([]);
+    const { compute } = stubAgentCompute('a');
+    const runtime = createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: compute,
+      llm: llmOf(recording.model),
+      logger: silentLogger,
+    });
+    const ctx = turnContext({ visibility: { level: 'B', maxGroups: 30 } });
+    await collect(runtime.runTurn(ctx, [userMessage('hi')]));
+    const system = JSON.stringify((recording.prompts[0] as Array<{ role: string }>)[0]);
+    expect(system).toContain(JSON.stringify(buildServerSystemPrompt(ctx)).slice(1, -1));
+    expect(system).toContain('at most 30 groups');
+  });
+});
+
+describe('buildServerSystemPrompt', () => {
+  const HOST_TOOL_WORDS = /\b(bash|read|write|edit|shell|file|files|filesystem|directory|cwd)\b/i;
+
+  test('mentions no host tool at either visibility level', () => {
+    for (const visibility of [STRICT_VISIBILITY, { level: 'B' as const, maxGroups: 20 }]) {
+      const prompt = buildServerSystemPrompt({ visibility });
+      expect(prompt).not.toMatch(HOST_TOOL_WORDS);
+      for (const name of SERVER_TOOL_NAMES) expect(prompt).toContain(name);
+    }
+  });
+
+  test('level A forbids GROUP BY in runQuery and level B states the group cap', () => {
+    expect(buildServerSystemPrompt({ visibility: STRICT_VISIBILITY })).toContain('no GROUP BY');
+    expect(buildServerSystemPrompt({ visibility: { level: 'B', maxGroups: 42 } })).toContain(
+      'at most 42 groups',
+    );
   });
 });
 

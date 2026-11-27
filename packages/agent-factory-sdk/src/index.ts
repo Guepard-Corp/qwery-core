@@ -6,6 +6,7 @@ export {
   type CliAgentRuntimeOptions,
   type CliTurnOptions,
   createAgentRuntime,
+  finalizationPrompt,
   type ServerAgentRuntimeOptions,
   TURN_FAILED_MESSAGE,
 } from './agent-runtime';
@@ -32,6 +33,7 @@ export {
   TABLE_SENTINEL,
   validateTemplateColumns,
 } from './mustache-helpers';
+export { buildServerSystemPrompt } from './server-system-prompt';
 export {
   buildServerTools,
   type PresentOutput,
