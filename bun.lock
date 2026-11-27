@@ -1,5 +1,6 @@
 {
   "lockfileVersion": 1,
+  "configVersion": 0,
   "workspaces": {
     "": {
       "name": "qwery-agent",
@@ -105,6 +106,9 @@
         "@duckdb/node-api": "1.5.3-r.1",
         "@qwery/domain": "workspace:*",
       },
+      "devDependencies": {
+        "@qwery/conformance": "workspace:*",
+      },
     },
     "packages/adapters/llm-aisdk": {
       "name": "@qwery/adapter-llm-aisdk",
@@ -146,11 +150,11 @@
         "@qwery/domain": "workspace:*",
         "ai": "^6.0.191",
         "mustache": "^4.2.0",
-        "pg": "^8.16.3",
+        "pg": "^8.21.0",
         "zod": "^4.4.3",
       },
       "devDependencies": {
-        "@types/pg": "^8.11.10",
+        "@types/pg": "^8.20.0",
       },
     },
     "packages/application": {
@@ -161,6 +165,13 @@
         "ai": "^6.0.191",
         "mustache": "^4.2.0",
         "zod": "^4.4.3",
+      },
+    },
+    "packages/conformance": {
+      "name": "@qwery/conformance",
+      "version": "0.0.1",
+      "dependencies": {
+        "@qwery/domain": "workspace:*",
       },
     },
     "packages/domain": {
@@ -626,6 +637,8 @@
     "@qwery/application": ["@qwery/application@workspace:packages/application"],
 
     "@qwery/cli": ["@qwery/cli@workspace:apps/cli"],
+
+    "@qwery/conformance": ["@qwery/conformance@workspace:packages/conformance"],
 
     "@qwery/domain": ["@qwery/domain@workspace:packages/domain"],
 

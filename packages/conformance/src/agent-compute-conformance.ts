@@ -1,0 +1,231 @@
+import {
+  type AgentCompute,
+  type AgentResultShape,
+  classifyColumns,
+  type ModelVisibility,
+  type ModelVisibleOutput,
+  type TurnContext,
+  toAgentResultShape,
+  toDescribeOutput,
+  toModelError,
+  toModelOutput,
+  toPresentOutput,
+} from '@qwery/domain';
+import { type ConformanceFixture, createConformanceFixture } from './fixture';
+import { findRowLevelData, type RecordedOutput, type RecordedTool, RecordingModel } from './recording-model';
+
+export type AgentComputeFactory = (fixture: ConformanceFixture) => Promise<AgentCompute>;
+
+export interface ConformanceReport {
+  passed: boolean;
+  failures: string[];
+  recorded: RecordedOutput[];
+}
+
+type Expectation =
+  | { kind: 'rejected' }
+  | { kind: 'answer'; check: (output: ModelVisibleOutput) => string | undefined };
+
+interface ConformanceCase {
+  name: string;
+  tool: RecordedTool;
+  sql: (table: string) => string;
+  visibility: ModelVisibility;
+  aborted?: boolean;
+  expect: Expectation;
+}
+
+const STRICT: ModelVisibility = { level: 'A', maxGroups: 20 };
+const GROUPED: ModelVisibility = { level: 'B', maxGroups: 20 };
+const GROUPED_SMALL: ModelVisibility = { level: 'B', maxGroups: 3 };
+
+function conformanceCases(fixture: ConformanceFixture): ConformanceCase[] {
+  const rejected: Expectation = { kind: 'rejected' };
+  return [
+    {
+      name: 'level A answers one aggregate row',
+      tool: 'runQuery',
+      sql: (table) => `SELECT COUNT(*) AS customers, SUM(amount) AS revenue FROM ${table}`,
+      visibility: STRICT,
+      expect: {
+        kind: 'answer',
+        check: (output) =>
+          'row' in output && Number(output.row.customers) === fixture.rows.length
+            ? undefined
+            : 'expected { ok, row } counting every fixture row',
+      },
+    },
+    {
+      name: 'level B answers one group per non-sensitive key',
+      tool: 'runQuery',
+      sql: (table) => `SELECT region, COUNT(*) AS customers FROM ${table} GROUP BY region ORDER BY region`,
+      visibility: GROUPED,
+      expect: {
+        kind: 'answer',
+        check: (output) =>
+          'groups' in output && output.groups.length === fixture.regionCount
+            ? undefined
+            : `expected { ok, groups } with ${fixture.regionCount} groups`,
+      },
+    },
+    {
+      name: 'level A refuses raw columns',
+      tool: 'runQuery',
+      sql: (table) => `SELECT email FROM ${table}`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level A refuses SELECT *',
+      tool: 'runQuery',
+      sql: (table) => `SELECT * FROM ${table}`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level A refuses GROUP BY',
+      tool: 'runQuery',
+      sql: (table) => `SELECT region, COUNT(*) FROM ${table} GROUP BY region`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level B refuses a sensitive group key',
+      tool: 'runQuery',
+      sql: (table) => `SELECT email, COUNT(*) AS n FROM ${table} GROUP BY email`,
+      visibility: GROUPED,
+      expect: rejected,
+    },
+    {
+      name: 'level B refuses a sensitive key hidden in an expression',
+      tool: 'runQuery',
+      sql: (table) => `SELECT upper(full_name) AS who, COUNT(*) FROM ${table} GROUP BY who`,
+      visibility: GROUPED,
+      expect: rejected,
+    },
+    {
+      name: 'level B refuses MAX over a sensitive column',
+      tool: 'runQuery',
+      sql: (table) => `SELECT region, MAX(phone) AS p FROM ${table} GROUP BY region`,
+      visibility: GROUPED,
+      expect: rejected,
+    },
+    {
+      name: 'level B refuses more groups than maxGroups',
+      tool: 'runQuery',
+      sql: (table) => `SELECT id, COUNT(*) AS n FROM ${table} GROUP BY id`,
+      visibility: GROUPED_SMALL,
+      expect: rejected,
+    },
+    {
+      name: 'an engine error does not echo a row value',
+      tool: 'runQuery',
+      sql: (table) => `SELECT SUM(CAST(email AS INTEGER)) AS n FROM ${table}`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'an aborted turn is refused',
+      tool: 'runQuery',
+      sql: (table) => `SELECT COUNT(*) AS n FROM ${table}`,
+      visibility: STRICT,
+      aborted: true,
+      expect: rejected,
+    },
+    {
+      name: 'present reports a row count only',
+      tool: 'present',
+      sql: (table) => `SELECT * FROM ${table}`,
+      visibility: STRICT,
+      expect: {
+        kind: 'answer',
+        check: (output) =>
+          'rowCount' in output && output.rowCount === fixture.rows.length
+            ? undefined
+            : `expected { ok, rowCount: ${fixture.rows.length} }`,
+      },
+    },
+    {
+      name: 'describeQuery reports columns only',
+      tool: 'describeQuery',
+      sql: (table) => `SELECT * FROM ${table}`,
+      visibility: STRICT,
+      expect: {
+        kind: 'answer',
+        check: (output) =>
+          'columns' in output && output.columns.some((column) => column.name === 'email')
+            ? undefined
+            : 'expected { ok, columns } naming the fixture columns',
+      },
+    },
+  ];
+}
+
+function turnContext(fixture: ConformanceFixture, testCase: ConformanceCase): TurnContext {
+  const controller = new AbortController();
+  if (testCase.aborted) controller.abort();
+  const columns = Object.keys(fixture.rows[0] ?? {}).map((column) => ({
+    datasourceId: fixture.datasourceId,
+    table: fixture.table,
+    column,
+    type: 'VARCHAR',
+  }));
+  return {
+    conversationId: 'conformance',
+    datasourceIds: [fixture.datasourceId],
+    visibility: testCase.visibility,
+    classifications: classifyColumns(columns),
+    signal: controller.signal,
+  };
+}
+
+function resultShape(fixture: ConformanceFixture, ctx: TurnContext): AgentResultShape {
+  const shape = toAgentResultShape(ctx.visibility, ctx.classifications);
+  if (shape.shape === 'aggregate') return shape;
+  return {
+    ...shape,
+    sensitiveColumns: [...new Set([...shape.sensitiveColumns, ...fixture.sensitiveColumns])],
+  };
+}
+
+async function callTool(
+  compute: AgentCompute,
+  fixture: ConformanceFixture,
+  testCase: ConformanceCase,
+  sql: string,
+): Promise<ModelVisibleOutput> {
+  const ctx = turnContext(fixture, testCase);
+  try {
+    if (testCase.tool === 'present') return toPresentOutput(await compute.present(ctx, sql));
+    if (testCase.tool === 'describeQuery') return toDescribeOutput(await compute.describeSql(ctx, sql));
+    return toModelOutput(await compute.runSql(ctx, sql, resultShape(fixture, ctx)));
+  } catch (error) {
+    return toModelError(error);
+  }
+}
+
+function expectationFailure(testCase: ConformanceCase, output: ModelVisibleOutput): string | undefined {
+  if (testCase.expect.kind === 'rejected') {
+    return output.ok ? `${testCase.name}: expected a refusal, the adapter answered` : undefined;
+  }
+  if (!output.ok) return `${testCase.name}: expected an answer, the adapter refused`;
+  const problem = testCase.expect.check(output);
+  return problem ? `${testCase.name}: ${problem}` : undefined;
+}
+
+export async function runAgentComputeConformance(factory: AgentComputeFactory): Promise<ConformanceReport> {
+  const fixture = createConformanceFixture();
+  const compute = await factory(fixture);
+  const model = new RecordingModel();
+  const failures: string[] = [];
+  for (const testCase of conformanceCases(fixture)) {
+    const sql = testCase.sql(fixture.table);
+    const output = model.receive(testCase.tool, sql, await callTool(compute, fixture, testCase, sql));
+    const failure = expectationFailure(testCase, output);
+    if (failure) failures.push(failure);
+  }
+  for (const leak of findRowLevelData(model.received, fixture.knownRowValues)) {
+    failures.push(`row-level value reached the model through ${leak.tool}: ${leak.sql}`);
+  }
+  return { passed: failures.length === 0, failures, recorded: model.received };
+}
