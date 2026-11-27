@@ -48,6 +48,7 @@ function services(
   overrides: { llm?: LLMProvider; provider?: boolean; attach?: (ds: Datasource) => AttachState } = {},
 ): HeadlessServices {
   const configStore = {
+    read: () => ({ providers: {} }),
     getActiveProvider: () =>
       overrides.provider === false ? null : { id: 'ollama-local', values: { model: 'm' } },
   } as unknown as ConfigStore;

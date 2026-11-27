@@ -165,6 +165,7 @@ export async function runHeadless(
         agent: routeAgent(args.prompt),
         datasources: attached.map(toSummary),
         schemaProvider: { listSchemas: () => services.attachedDatasources.schemas() },
+        visibilityConfig: services.configStore.read(),
         getAttachedDatasource: async () => attached[0]?.datasource ?? null,
         revealDatasourceSecrets: (datasource) =>
           services.datasourceRepo.revealSecrets(datasource.config as Record<string, unknown>),
