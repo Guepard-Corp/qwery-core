@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { runAgentComputeConformance } from '@qwery/conformance';
-import { AgentQueryRejectedError, type TurnContext } from '@qwery/domain';
+import { AgentQueryRejectedError, type TurnContext, toAgentResultShape } from '@qwery/domain';
 import { createDuckDBAgentCompute } from './agent-compute';
 import { createDuckDBCompute } from './index';
 
@@ -22,6 +22,19 @@ describe('createDuckDBAgentCompute', () => {
     const report = await runAgentComputeConformance((fixture) => agentComputeOver(fixture.setupStatements));
     expect(report.failures).toEqual([]);
     expect(report.passed).toBe(true);
+  });
+
+  test('fails the suite when the turn shape ignores the catalog and classifications are empty', async () => {
+    const report = await runAgentComputeConformance((fixture) => agentComputeOver(fixture.setupStatements), {
+      shapeFor: (turn) => toAgentResultShape(turn.visibility, turn.classifications),
+    });
+    expect(report.passed).toBe(false);
+    expect(report.failures).toContain(
+      'level B with empty classifications refuses a personal-data group key: expected a refusal, the adapter answered',
+    );
+    expect(report.failures.some((failure) => failure.startsWith('row-level value reached the model'))).toBe(
+      true,
+    );
   });
 
   test('refuses a groups answer above maxGroups without returning any group', async () => {

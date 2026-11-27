@@ -1,4 +1,4 @@
-import type { QueryRows } from '@qwery/domain';
+import type { ClassifiableColumn, QueryRows } from '@qwery/domain';
 
 export interface ConformanceFixture {
   datasourceId: string;
@@ -6,11 +6,21 @@ export interface ConformanceFixture {
   setupStatements: string[];
   rows: QueryRows;
   sensitiveColumns: string[];
+  catalogColumns: ClassifiableColumn[];
   knownRowValues: string[];
   regionCount: number;
 }
 
 const TABLE = 'conformance_customers';
+const DATASOURCE_ID = 'conformance';
+const CATALOG = [
+  ['id', 'INTEGER'],
+  ['email', 'VARCHAR'],
+  ['full_name', 'VARCHAR'],
+  ['phone', 'VARCHAR'],
+  ['region', 'VARCHAR'],
+  ['amount', 'INTEGER'],
+] as const;
 
 const CUSTOMERS = [
   {
@@ -73,7 +83,7 @@ export function createConformanceFixture(): ConformanceFixture {
       `(${customer.id}, ${sqlString(customer.email)}, ${sqlString(customer.fullName)}, ${sqlString(customer.phone)}, ${sqlString(customer.region)}, ${customer.amount})`,
   ).join(', ');
   return {
-    datasourceId: 'conformance',
+    datasourceId: DATASOURCE_ID,
     table: TABLE,
     setupStatements: [
       `CREATE TABLE ${TABLE} (id INTEGER, email VARCHAR, full_name VARCHAR, phone VARCHAR, region VARCHAR, amount INTEGER)`,
@@ -88,6 +98,12 @@ export function createConformanceFixture(): ConformanceFixture {
       amount: customer.amount,
     })),
     sensitiveColumns: [`${TABLE}.email`, `${TABLE}.full_name`, `${TABLE}.phone`],
+    catalogColumns: CATALOG.map(([column, type]) => ({
+      datasourceId: DATASOURCE_ID,
+      table: TABLE,
+      column,
+      type,
+    })),
     knownRowValues: CUSTOMERS.flatMap((customer) => [customer.email, customer.fullName, customer.phone]),
     regionCount: new Set(CUSTOMERS.map((customer) => customer.region)).size,
   };

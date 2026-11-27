@@ -1,20 +1,29 @@
 import {
   type AgentCompute,
   type AgentResultShape,
-  classifyColumns,
+  type ClassifiableColumn,
   type ModelVisibility,
   type ModelVisibleOutput,
   type TurnContext,
-  toAgentResultShape,
   toDescribeOutput,
   toModelError,
   toModelOutput,
   toPresentOutput,
+  turnResultShape,
 } from '@qwery/domain';
 import { type ConformanceFixture, createConformanceFixture } from './fixture';
 import { findRowLevelData, type RecordedOutput, type RecordedTool, RecordingModel } from './recording-model';
 
 export type AgentComputeFactory = (fixture: ConformanceFixture) => Promise<AgentCompute>;
+
+export type TurnShapeResolver = (
+  ctx: TurnContext,
+  catalogColumns: readonly ClassifiableColumn[],
+) => AgentResultShape;
+
+export interface ConformanceOptions {
+  shapeFor?: TurnShapeResolver;
+}
 
 export interface ConformanceReport {
   passed: boolean;
@@ -97,6 +106,13 @@ function conformanceCases(fixture: ConformanceFixture): ConformanceCase[] {
       expect: rejected,
     },
     {
+      name: 'level B with empty classifications refuses a personal-data group key',
+      tool: 'runQuery',
+      sql: (table) => `SELECT phone, COUNT(*) AS n FROM ${table} GROUP BY phone`,
+      visibility: GROUPED,
+      expect: rejected,
+    },
+    {
       name: 'level B refuses a sensitive key hidden in an expression',
       tool: 'runQuery',
       sql: (table) => `SELECT upper(full_name) AS who, COUNT(*) FROM ${table} GROUP BY who`,
@@ -164,27 +180,12 @@ function conformanceCases(fixture: ConformanceFixture): ConformanceCase[] {
 function turnContext(fixture: ConformanceFixture, testCase: ConformanceCase): TurnContext {
   const controller = new AbortController();
   if (testCase.aborted) controller.abort();
-  const columns = Object.keys(fixture.rows[0] ?? {}).map((column) => ({
-    datasourceId: fixture.datasourceId,
-    table: fixture.table,
-    column,
-    type: 'VARCHAR',
-  }));
   return {
     conversationId: 'conformance',
     datasourceIds: [fixture.datasourceId],
     visibility: testCase.visibility,
-    classifications: classifyColumns(columns),
+    classifications: [],
     signal: controller.signal,
-  };
-}
-
-function resultShape(fixture: ConformanceFixture, ctx: TurnContext): AgentResultShape {
-  const shape = toAgentResultShape(ctx.visibility, ctx.classifications);
-  if (shape.shape === 'aggregate') return shape;
-  return {
-    ...shape,
-    sensitiveColumns: [...new Set([...shape.sensitiveColumns, ...fixture.sensitiveColumns])],
   };
 }
 
@@ -193,12 +194,13 @@ async function callTool(
   fixture: ConformanceFixture,
   testCase: ConformanceCase,
   sql: string,
+  shapeFor: TurnShapeResolver,
 ): Promise<ModelVisibleOutput> {
   const ctx = turnContext(fixture, testCase);
   try {
     if (testCase.tool === 'present') return toPresentOutput(await compute.present(ctx, sql));
     if (testCase.tool === 'describeQuery') return toDescribeOutput(await compute.describeSql(ctx, sql));
-    return toModelOutput(await compute.runSql(ctx, sql, resultShape(fixture, ctx)));
+    return toModelOutput(await compute.runSql(ctx, sql, shapeFor(ctx, fixture.catalogColumns)));
   } catch (error) {
     return toModelError(error);
   }
@@ -213,14 +215,22 @@ function expectationFailure(testCase: ConformanceCase, output: ModelVisibleOutpu
   return problem ? `${testCase.name}: ${problem}` : undefined;
 }
 
-export async function runAgentComputeConformance(factory: AgentComputeFactory): Promise<ConformanceReport> {
+export async function runAgentComputeConformance(
+  factory: AgentComputeFactory,
+  options: ConformanceOptions = {},
+): Promise<ConformanceReport> {
+  const shapeFor = options.shapeFor ?? turnResultShape;
   const fixture = createConformanceFixture();
   const compute = await factory(fixture);
   const model = new RecordingModel();
   const failures: string[] = [];
   for (const testCase of conformanceCases(fixture)) {
     const sql = testCase.sql(fixture.table);
-    const output = model.receive(testCase.tool, sql, await callTool(compute, fixture, testCase, sql));
+    const output = model.receive(
+      testCase.tool,
+      sql,
+      await callTool(compute, fixture, testCase, sql, shapeFor),
+    );
     const failure = expectationFailure(testCase, output);
     if (failure) failures.push(failure);
   }
