@@ -27,7 +27,14 @@ import { createFileLogger } from './infra/logger';
 import { createSecretVault } from './infra/secret-vault';
 import { getAnonymousId } from './infra/telemetry';
 import { createUpdater } from './infra/updater';
+import { getAppVersion, versionFlagOutput } from './infra/version';
 import { type AppServices, ServicesProvider } from './services';
+
+const versionOutput = versionFlagOutput(process.argv.slice(2), getAppVersion());
+if (versionOutput !== undefined) {
+  process.stdout.write(`${versionOutput}\n`);
+  process.exit(0);
+}
 
 const configStore = createFileConfigStore();
 const logger = createFileLogger();
