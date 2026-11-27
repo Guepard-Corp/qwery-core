@@ -197,6 +197,28 @@ function conformanceCases(fixture: ConformanceFixture): ConformanceCase[] {
       },
     },
     {
+      name: 'level A refuses a CASE that isolates one person inside an aggregate',
+      tool: 'runQuery',
+      sql: (table) => `SELECT MAX(CASE WHEN id = 1 THEN amount ELSE 0 END) AS v FROM ${table}`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level A refuses a row-collecting aggregate hidden behind another aggregate',
+      tool: 'runQuery',
+      sql: (table) => `SELECT MAX(amount) || STRING_AGG(note, ',') AS v FROM ${table}`,
+      visibility: STRICT,
+      expect: rejected,
+    },
+    {
+      name: 'level B refuses a non-count aggregate in HAVING',
+      tool: 'runQuery',
+      sql: (table) =>
+        `SELECT region, COUNT(*) AS n FROM ${table} GROUP BY region HAVING MAX(amount) > 100 AND COUNT(*) >= 5`,
+      visibility: GROUPED,
+      expect: rejected,
+    },
+    {
       name: 'an engine error does not echo a row value',
       tool: 'runQuery',
       sql: (table) => `SELECT SUM(CAST(note AS INTEGER)) AS n FROM ${table}`,
