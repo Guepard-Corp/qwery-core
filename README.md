@@ -90,6 +90,21 @@ Once in the TUI, press `/models` to connect a provider. No API keys live in envi
 
 > **Try it for free with Ollama:** install [Ollama](https://ollama.com), pull a tool-capable model (e.g. `ollama pull qwen3-coder:30b`), then in `/models` pick **Ollama (local)** and point it at `http://localhost:11434/v1`.
 
+### Headless mode
+
+Run a single turn without the TUI, for scripts and CI:
+
+```bash
+qwery -p "How many orders per region last month?" -d sales
+qwery -p "Average basket size?" --datasource sales --datasource crm --json
+```
+
+- `-p, --prompt "<prompt>"` runs one turn with the same tools, validator and model visibility as the TUI, then prints the answer.
+- `-d, --datasource <name|id>` attaches a configured datasource; repeat it to attach several.
+- `--json` prints `{ "answer", "tools" }`, where each tool entry is `{ name, ok, rowCount?, error? }`; on failure it prints `{ "error" }`.
+- Exit codes: `0` an answer was produced, `1` usage or configuration error, `2` a datasource or the agent failed.
+- `QWERY_HOME` moves the CLI's user state (`config.json`, the local database, keys, user skills and agents) away from `~/.qwery`; the installation and its self-updater stay in `~/.qwery`.
+
 ### Run from source
 
 Prerequisites: [Bun](https://bun.sh) >= 1.3.

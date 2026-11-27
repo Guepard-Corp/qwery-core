@@ -40,10 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Minimum group size at the grouped level: a grouped `runQuery` projects `COUNT(*) AS <name>`, and an answer holding a group under `minGroupSize` rows (default 5, 2–100) is refused (`small-group`). `minGroupSize` is read from the CLI config, globally and per datasource.
 - `validateExternalAccess` and the `external-access` refusal.
 - `ModelSafeError` and stable engine error codes (`timeout`, `cancelled`, `permission-denied`, `type-error`, `syntax-error`, `unknown-reference`, `engine-error`).
+- Headless mode: `qwery -p "<prompt>" [--datasource|-d <name|id>]... [--json]` runs one turn with the TUI's tools, validator and configured model visibility, prints the answer (or `{ answer, tools }` with `--json`), and exits `0` on an answer, `1` on a usage or configuration error, `2` when a datasource or the agent fails.
+- `QWERY_HOME` relocates the CLI's user state (config, local database, keys, user skills and agents); the installation and self-updater stay in `~/.qwery`.
 
 ### Changed
 - The CLI `runQuery` enforces the configured visibility exactly like the server profile: shape from `modelVisibility`, `maxGroups`, `minGroupSize` and `columnTags` plus the detector over the attached catalog, then query and answer validation.
 - `validateAgentAnswer(answer, shape, sql)` takes the statement to find the group count.
+- Release artifacts are built with Bun 1.4.4: the TUI compiled with Bun 1.3.8 could abort with a malloc double free on macOS. CI checks still run on Bun 1.3.8.
 
 ### Security
 - Agent queries may not read files or the network (`read_*`, `glob`, `http*`, `*_scan`, `sniff_csv`, `query`, `getenv`, a file literal in `FROM`, ...) at any level, in `runQuery`, `describeQuery` and `present`.
