@@ -3,6 +3,7 @@ import {
   type AgentCompute,
   type AgentResultShape,
   type Compute,
+  type DatasourceMetadata,
   type LLMProvider,
   type Logger,
   STRICT_VISIBILITY,
@@ -12,7 +13,7 @@ import type { UIMessage, UIMessageChunk } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
 import { createAgentRuntime, finalizationPrompt, TURN_FAILED_MESSAGE } from '../agent-runtime';
 import { buildServerSystemPrompt } from '../server-system-prompt';
-import { buildServerTools, resultShapeFor, SERVER_TOOL_NAMES } from '../server-tools';
+import { buildServerTools, resultShapeFor, SERVER_TOOL_NAMES, type TurnCatalog } from '../server-tools';
 
 const silentLogger: Logger = {
   debug: () => undefined,
@@ -125,6 +126,17 @@ function turnContext(overrides: Partial<TurnContext> = {}): TurnContext {
     visibility: STRICT_VISIBILITY,
     classifications: [],
     ...overrides,
+  };
+}
+
+function catalogWith(columns: Array<{ table: string; name: string; data_type?: string }>): TurnCatalog {
+  const metadata = {
+    columns: columns.map((column) => ({ data_type: 'VARCHAR', ...column })),
+  } as unknown as DatasourceMetadata;
+  return {
+    schemaProvider: {
+      listSchemas: async () => [{ datasourceId: 'ds-1', datasourceName: 'main', metadata }],
+    },
   };
 }
 
@@ -486,6 +498,7 @@ describe('resultShapeFor', () => {
       agentCompute: compute,
       llm: llmOf(recording.model),
       logger: silentLogger,
+      catalogFor: () => catalogWith([{ table: 'users', name: 'country' }]),
     });
     await collect(
       runtime.runTurn(turnContext({ visibility: { level: 'B', maxGroups: 20 } }), [
@@ -524,13 +537,14 @@ describe('server runQuery enforces the visibility level', () => {
     ],
   });
 
-  function serverRuntimeOver(sql: string, compute: AgentCompute) {
+  function serverRuntimeOver(sql: string, compute: AgentCompute, catalog?: TurnCatalog) {
     const recording = recordingModel([{ toolName: 'runQuery', input: { sql } }]);
     const runtime = createAgentRuntime({
       toolProfile: 'server',
       agentCompute: compute,
       llm: llmOf(recording.model),
       logger: silentLogger,
+      catalogFor: () => catalog ?? catalogWith([{ table: 'users', name: 'country' }]),
     });
     return { recording, runtime };
   }
@@ -578,6 +592,95 @@ describe('server runQuery enforces the visibility level', () => {
     await collect(runtime.runTurn(turnContext(), [userMessage('count')]));
     expect(JSON.stringify(recording.prompts)).toContain('Could not convert string');
     expect(JSON.stringify(recording.prompts)).not.toContain(ROW_SECRET);
+  });
+});
+
+describe('server runQuery detects personal data without classifications', () => {
+  const grouped = turnContext({ visibility: { level: 'B', maxGroups: 20 }, classifications: [] });
+  const usersCatalog = catalogWith([
+    { table: 'users', name: 'email' },
+    { table: 'users', name: 'region' },
+  ]);
+
+  function groupsCompute(groups: Record<string, unknown>[]) {
+    const shapes: AgentResultShape[] = [];
+    const compute: AgentCompute = {
+      runSql: async (_ctx, _sql, shape) => {
+        shapes.push(shape);
+        return { shape: 'groups', groups };
+      },
+      describeSql: async () => ({ columns: [] }),
+      present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
+    };
+    return { compute, shapes };
+  }
+
+  function runtimeFor(sql: string, compute: AgentCompute, catalog: TurnCatalog | undefined) {
+    const recording = recordingModel([{ toolName: 'runQuery', input: { sql } }]);
+    const runtime = createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: compute,
+      llm: llmOf(recording.model),
+      logger: silentLogger,
+      catalogFor: () => catalog ?? {},
+    });
+    return { recording, runtime };
+  }
+
+  test('a group key on a detected email column is refused before compute', async () => {
+    const { compute, shapes } = groupsCompute([{ email: ROW_SECRET, n: 1 }]);
+    const sql = 'SELECT email, COUNT(*) AS n FROM users GROUP BY email';
+    const { recording, runtime } = runtimeFor(sql, compute, usersCatalog);
+    await collect(runtime.runTurn(grouped, [userMessage('by email')]));
+    expect(shapes).toEqual([]);
+    expect(JSON.stringify(recording.prompts)).toContain('is sensitive and cannot be a group key');
+    expect(JSON.stringify(recording.prompts)).not.toContain(ROW_SECRET);
+  });
+
+  test('a non-personal group key still answers groups and names the detected column', async () => {
+    const { compute, shapes } = groupsCompute([{ region: 'eu', n: 2 }]);
+    const sql = 'SELECT region, COUNT(*) AS n FROM users GROUP BY region';
+    const { recording, runtime } = runtimeFor(sql, compute, usersCatalog);
+    await collect(runtime.runTurn(grouped, [userMessage('by region')]));
+    expect(shapes).toEqual([{ shape: 'groups', maxGroups: 20, sensitiveColumns: ['users.email'] }]);
+    expect(JSON.stringify(recording.prompts)).toContain('"region":"eu"');
+  });
+
+  test('a user tag cannot clear a detected column on the server', () => {
+    const shape = resultShapeFor(
+      turnContext({
+        visibility: { level: 'B', maxGroups: 20 },
+        classifications: [
+          { datasourceId: 'ds-1', table: 'users', column: 'email', sensitive: false, reason: 'user' },
+        ],
+      }),
+      [{ datasourceId: 'ds-1', table: 'users', column: 'email', type: 'VARCHAR' }],
+    );
+    expect(shape).toEqual({ shape: 'groups', maxGroups: 20, sensitiveColumns: ['users.email'] });
+  });
+
+  test.each<[string, TurnCatalog | undefined]>([
+    ['no catalog', undefined],
+    [
+      'a catalog error for the attached datasource',
+      {
+        schemaProvider: {
+          listSchemas: async () => [{ datasourceId: 'ds-1', datasourceName: 'm', error: 'down' }],
+        },
+      },
+    ],
+    [
+      'a catalog that throws',
+      { schemaProvider: { listSchemas: async () => Promise.reject(new Error('x')) } },
+    ],
+    ['a catalog missing the attached datasource', { schemaProvider: { listSchemas: async () => [] } }],
+  ])('level B falls back to level A with %s', async (_label, catalog) => {
+    const { compute, shapes } = groupsCompute([{ region: 'eu', n: 2 }]);
+    const sql = 'SELECT region, COUNT(*) AS n FROM users GROUP BY region';
+    const { recording, runtime } = runtimeFor(sql, compute, catalog);
+    await collect(runtime.runTurn(grouped, [userMessage('by region')]));
+    expect(shapes).toEqual([]);
+    expect(JSON.stringify(recording.prompts)).not.toContain('"region":"eu"');
   });
 });
 

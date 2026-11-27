@@ -9,6 +9,7 @@ import {
   toModelError,
   toModelOutput,
   toPresentOutput,
+  turnResultShape,
 } from '../model-visibility';
 
 const grouped = (maxGroups = 20): ModelVisibility => ({ level: 'B', maxGroups });
@@ -109,5 +110,46 @@ describe('model-visible outputs', () => {
 
   test('redactLiterals keeps double-quoted identifiers', () => {
     expect(redactLiterals('Referenced column "emial" not found')).toBe('Referenced column "emial" not found');
+  });
+});
+
+describe('turnResultShape', () => {
+  const catalog = [
+    { datasourceId: 'd', table: 'users', column: 'email', type: 'VARCHAR' },
+    { datasourceId: 'd', table: 'users', column: 'region', type: 'VARCHAR' },
+    { datasourceId: 'other', table: 'cards', column: 'iban', type: 'VARCHAR' },
+  ];
+
+  test('empty classifications still mark detected personal data of attached datasources', () => {
+    const ctx = { visibility: grouped(), classifications: [], datasourceIds: ['d'] };
+    expect(turnResultShape(ctx, catalog)).toEqual({
+      shape: 'groups',
+      maxGroups: 20,
+      sensitiveColumns: ['users.email'],
+    });
+  });
+
+  test('a non-sensitive classification cannot clear a detected column', () => {
+    const ctx = {
+      visibility: grouped(),
+      classifications: [
+        { datasourceId: 'd', table: 'users', column: 'email', sensitive: false, reason: 'user' as const },
+        { datasourceId: 'd', table: 'users', column: 'region', sensitive: true, reason: 'masking' as const },
+      ],
+      datasourceIds: ['d'],
+    };
+    expect(turnResultShape(ctx, catalog)).toEqual({
+      shape: 'groups',
+      maxGroups: 20,
+      sensitiveColumns: ['users.region', 'users.email'],
+    });
+  });
+
+  test('level A stays an aggregate whatever the catalog', () => {
+    expect(
+      turnResultShape({ visibility: strict(), classifications: [], datasourceIds: ['d'] }, catalog),
+    ).toEqual({
+      shape: 'aggregate',
+    });
   });
 });

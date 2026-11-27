@@ -6,7 +6,9 @@ import {
   MAX_GROUPS_LIMIT,
   type ModelVisibility,
   type ModelVisibleOutput,
+  type TurnContext,
 } from './agent-contracts';
+import { type ClassifiableColumn, detectSensitiveColumns } from './column-classification';
 import type { QuerySchema } from './query-result';
 
 export function clampMaxGroups(maxGroups: number | undefined): number {
@@ -44,6 +46,20 @@ export function toAgentResultShape(
     maxGroups: clampMaxGroups(visibility.maxGroups),
     sensitiveColumns: sensitiveColumnNames(classifications),
   };
+}
+
+export function turnResultShape(
+  ctx: Pick<TurnContext, 'visibility' | 'classifications' | 'datasourceIds'>,
+  catalogColumns: readonly ClassifiableColumn[] = [],
+): AgentResultShape {
+  const attached = new Set(ctx.datasourceIds);
+  const classifications = [
+    ...ctx.classifications.filter((classification) => attached.has(classification.datasourceId)),
+    ...detectSensitiveColumns(catalogColumns.filter((column) => attached.has(column.datasourceId))),
+  ];
+  const shape = toAgentResultShape(ctx.visibility, classifications);
+  if (shape.shape === 'aggregate') return shape;
+  return { ...shape, sensitiveColumns: [...new Set(shape.sensitiveColumns)] };
 }
 
 export function toModelOutput(answer: AggregateAnswer): ModelVisibleOutput {

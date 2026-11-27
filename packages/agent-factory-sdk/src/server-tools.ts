@@ -2,24 +2,26 @@ import {
   type AgentCompute,
   AgentQueryRejectedError,
   type AgentResultShape,
+  type ClassifiableColumn,
+  clampMaxGroups,
   type Logger,
   type ModelVisibleOutput,
   type OntologyProvider,
   type ResultReference,
   type SchemaRetriever,
   type TurnContext,
-  toAgentResultShape,
   toDescribeOutput,
   toModelError,
   toModelOutput,
   toPresentOutput,
+  turnResultShape,
   validateAgentAnswer,
   validateAgentQuery,
 } from '@qwery/domain';
 import { type JSONValue, type ToolSet, tool } from 'ai';
 import { z } from 'zod';
 import { createExpandSchemaTool } from './tools/expand-schema';
-import { createSchemaTool, type DatasourceSchemaProvider } from './tools/schema';
+import { createSchemaTool, type DatasourceSchemaInfo, type DatasourceSchemaProvider } from './tools/schema';
 import { createSearchSchemaTool } from './tools/search-schema';
 import { createTracker } from './tools/track';
 import { createValidateQueryTool } from './tools/validate-query';
@@ -58,14 +60,46 @@ function failure(err: unknown): Failure {
   return output.ok ? { ok: false, error: 'Unknown error' } : output;
 }
 
-export function resultShapeFor(ctx: TurnContext): AgentResultShape {
-  const attached = new Set(ctx.datasourceIds);
-  const shape = toAgentResultShape(
-    ctx.visibility,
-    ctx.classifications.filter((classification) => attached.has(classification.datasourceId)),
-  );
-  if (shape.shape === 'aggregate') return shape;
-  return { ...shape, sensitiveColumns: [...new Set(shape.sensitiveColumns)] };
+export function resultShapeFor(
+  ctx: TurnContext,
+  catalogColumns: readonly ClassifiableColumn[] = [],
+): AgentResultShape {
+  return turnResultShape(ctx, catalogColumns);
+}
+
+function catalogColumnsOf(info: DatasourceSchemaInfo): ClassifiableColumn[] {
+  return (info.metadata?.columns ?? []).map((column) => ({
+    datasourceId: info.datasourceId,
+    table: column.table,
+    column: column.name,
+    type: column.data_type,
+  }));
+}
+
+async function attachedCatalogColumns(
+  ctx: TurnContext,
+  schemaProvider: DatasourceSchemaProvider | undefined,
+): Promise<ClassifiableColumn[] | undefined> {
+  if (!schemaProvider) return undefined;
+  const infos = await schemaProvider.listSchemas().catch(() => undefined);
+  if (!infos) return undefined;
+  const columns: ClassifiableColumn[] = [];
+  for (const datasourceId of ctx.datasourceIds) {
+    const info = infos.find((candidate) => candidate.datasourceId === datasourceId);
+    if (!info?.metadata || info.error) return undefined;
+    columns.push(...catalogColumnsOf(info));
+  }
+  return columns;
+}
+
+export async function resolveResultShape(
+  ctx: TurnContext,
+  schemaProvider: DatasourceSchemaProvider | undefined,
+): Promise<AgentResultShape> {
+  if (ctx.visibility.level === 'A') return { shape: 'aggregate' };
+  const columns = await attachedCatalogColumns(ctx, schemaProvider);
+  if (!columns) return { shape: 'aggregate' };
+  return resultShapeFor(ctx, columns);
 }
 
 export function modelOutputForPresent(output: PresentOutput): ModelVisibleOutput {
@@ -81,7 +115,11 @@ export function buildServerTools({ ctx, agentCompute, catalog, logger }: ServerT
       conversationId: ctx.conversationId,
     });
   });
-  const shape = resultShapeFor(ctx);
+  let turnShape: Promise<AgentResultShape> | undefined;
+  const shapeOfTurn = () => {
+    turnShape ??= resolveResultShape(ctx, catalog.schemaProvider);
+    return turnShape;
+  };
 
   return {
     schema: createSchemaTool({ track, schemaProvider: catalog.schemaProvider }),
@@ -103,12 +141,13 @@ export function buildServerTools({ ctx, agentCompute, catalog, logger }: ServerT
 
     runQuery: tool({
       description:
-        shape.shape === 'aggregate'
+        ctx.visibility.level === 'A'
           ? 'Run an AGGREGATE-ONLY query and return the scalar result to the assistant. Every projected column MUST be an aggregate function (COUNT, SUM, AVG, MIN, MAX, MEDIAN, STDDEV, ...). NO column references, NO SELECT *, NO GROUP BY, NO ORDER BY, NO LIMIT. The output must be a single row. For tabular output, use present.'
-          : `Run an aggregate query and return its result to the assistant. Either a single row of aggregates, or GROUP BY with at most ${shape.maxGroups} groups where every non-aggregate projection is a group key on a non-sensitive column. For row-level output, use present.`,
+          : `Run an aggregate query and return its result to the assistant. Either a single row of aggregates, or GROUP BY with at most ${clampMaxGroups(ctx.visibility.maxGroups)} groups where every non-aggregate projection is a group key on a non-sensitive column. For row-level output, use present.`,
       inputSchema: z.object({ sql: z.string().describe('Aggregate SQL.') }),
       execute: async ({ sql }): Promise<ModelVisibleOutput> => {
         try {
+          const shape = await shapeOfTurn();
           const check = validateAgentQuery(sql, shape);
           if (!check.ok) throw new AgentQueryRejectedError(check);
           const answer = await agentCompute.runSql(ctx, sql, shape);
