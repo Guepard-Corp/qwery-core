@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.2.8] - 2026-11-27
+
+### Security
+- Aggregate arguments may only be plain columns, literals or casts of them, at both levels: `CASE`, `IF`/`IIF`, `COALESCE`, `NULLIF`, comparisons, arithmetic and functions over columns, `FILTER` and `WITHIN GROUP` are refused (`aggregate-argument`), so an aggregate can no longer single out one row such as `MAX(CASE WHEN id = 42 THEN salary ELSE 0 END)`.
+- Row-collecting and row-picking aggregates (`string_agg`, `list`, `array_agg`, `any_value`, `max_by`, `count_if`, `bool_or`, ...) are refused anywhere in the statement (`row-collecting-aggregate`), including behind another aggregate.
+- Only `COUNT` may appear in `HAVING`, `QUALIFY` and `ORDER BY` (`clause-aggregate`).
+
 ## [0.2.7] - 2026-11-27
 
 ### Added
