@@ -7,6 +7,7 @@ import {
   validateAgentAnswer,
   validateAgentQuery,
 } from '../agent-query-validator';
+import { toModelError } from '../model-visibility';
 
 const aggregate: AgentResultShape = { shape: 'aggregate' };
 const groups = (
@@ -202,5 +203,42 @@ describe('validateAgentQuery refuses whole-row references', () => {
     expect(
       codeOf(validateAgentQuery('SELECT c.region, COUNT(c) FROM customers c GROUP BY c.region', groups())),
     ).toBe('ok');
+  });
+});
+
+describe('refusal reasons survive the model-error redaction', () => {
+  function modelErrorOf(validation: AgentQueryValidation): string {
+    if (validation.ok) throw new Error('expected a refusal');
+    const output = toModelError(new AgentQueryRejectedError(validation));
+    return output.ok ? '' : output.error;
+  }
+
+  test('a sensitive group key is named, its row-value literal is redacted', () => {
+    const sql = "SELECT email, COUNT(*) FROM c WHERE email = 'bob@x.io' GROUP BY email";
+    const verdict = validateAgentQuery(sql, groups());
+    expect(verdict).toMatchObject({ ok: false, code: 'sensitive-group-key', column: 'email' });
+    expect(modelErrorOf(verdict)).toBe('The column `email` is sensitive and cannot be a group key.');
+  });
+
+  test('a value-revealing aggregate names the sensitive column', () => {
+    const verdict = validateAgentQuery('SELECT region, MAX(full_name) FROM c GROUP BY region', groups());
+    expect(verdict).toMatchObject({ code: 'sensitive-value-aggregate', column: 'full_name' });
+    expect(modelErrorOf(verdict)).toContain('`full_name`');
+  });
+
+  test('a level-A refusal names the projection but redacts the literal inside it', () => {
+    const verdict = validateAgentQuery("SELECT COALESCE(email, 'bob@x.io') FROM c", aggregate);
+    const message = modelErrorOf(verdict);
+    expect(message).toContain('`COALESCE`');
+    expect(message).not.toContain('bob@x.io');
+  });
+
+  test('a level-A bare column is named', () => {
+    const message = modelErrorOf(validateAgentQuery('SELECT email FROM c', aggregate));
+    expect(message).toContain('`email`');
+  });
+
+  test('refusals without a column carry no column field', () => {
+    expect(validateAgentQuery('SELECT * FROM c', groups())).not.toHaveProperty('column');
   });
 });

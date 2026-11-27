@@ -25,6 +25,7 @@ export interface AgentQueryRejection {
   ok: false;
   code: AgentQueryRejectionCode;
   reason: string;
+  column?: string;
 }
 
 export type AgentQueryValidation = { ok: true } | AgentQueryRejection;
@@ -85,8 +86,8 @@ const FROM_CLAUSE_KEYWORDS = new Set([
 
 const OK: AgentQueryValidation = { ok: true };
 
-function reject(code: AgentQueryRejectionCode, reason: string): AgentQueryRejection {
-  return { ok: false, code, reason };
+function reject(code: AgentQueryRejectionCode, reason: string, column?: string): AgentQueryRejection {
+  return column === undefined ? { ok: false, code, reason } : { ok: false, code, reason, column };
 }
 
 function maskNested(sql: string): string {
@@ -244,7 +245,7 @@ function validateNoRowReference(expression: string, relations: Set<string>): Age
   }
   const rowReference = bareIdentifiers(expression).find((identifier) => relations.has(identifier));
   if (rowReference) {
-    return reject('row-reference', `'${rowReference}' names a whole table row, not a column.`);
+    return reject('row-reference', `\`${rowReference}\` names a whole table row, not a column.`);
   }
   return OK;
 }
@@ -356,13 +357,13 @@ function validateAggregateProjection(projection: Projection, sensitive: Set<stri
   if (!fn) {
     return reject(
       'projection-not-group-key',
-      `'${projection.expression}' is neither an aggregate nor a GROUP BY key.`,
+      `\`${projection.expression}\` is neither an aggregate nor a GROUP BY key.`,
     );
   }
   if (!AGGREGATE_FUNCTIONS.has(fn)) {
     return reject(
       'unknown-aggregate',
-      `'${fn}(...)' is neither an allowed aggregate function nor a GROUP BY key.`,
+      `\`${fn}(...)\` is neither an allowed aggregate function nor a GROUP BY key.`,
     );
   }
   const revealed = VALUE_REVEALING_AGGREGATES.has(fn)
@@ -371,7 +372,8 @@ function validateAggregateProjection(projection: Projection, sensitive: Set<stri
   if (revealed) {
     return reject(
       'sensitive-value-aggregate',
-      `${fn} over the sensitive column '${revealed}' returns one of its values.`,
+      `${fn} over the sensitive column \`${revealed}\` returns one of its values.`,
+      revealed,
     );
   }
   return OK;
@@ -380,7 +382,11 @@ function validateAggregateProjection(projection: Projection, sensitive: Set<stri
 function validateGroupKey(key: string, sensitive: Set<string>): AgentQueryValidation {
   const revealed = sensitiveReference(key, sensitive);
   if (revealed) {
-    return reject('sensitive-group-key', `The column '${revealed}' is sensitive and cannot be a group key.`);
+    return reject(
+      'sensitive-group-key',
+      `The column \`${revealed}\` is sensitive and cannot be a group key.`,
+      revealed,
+    );
   }
   return OK;
 }
@@ -478,7 +484,7 @@ function validateScalarRow(row: unknown): AgentQueryValidation {
 
 export function validateAgentAnswer(answer: AggregateAnswer, shape: AgentResultShape): AgentQueryValidation {
   if (answer.shape !== shape.shape) {
-    return reject('shape-mismatch', `Expected a '${shape.shape}' answer, got '${answer.shape}'.`);
+    return reject('shape-mismatch', `Expected a \`${shape.shape}\` answer, got \`${answer.shape}\`.`);
   }
   if (answer.shape === 'aggregate') return validateScalarRow(answer.row);
   if (shape.shape !== 'groups') return reject('shape-mismatch', 'Expected a groups shape.');

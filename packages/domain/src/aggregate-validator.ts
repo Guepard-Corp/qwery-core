@@ -124,13 +124,13 @@ export function validateAggregateOnly(sql: string): ValidationResult {
     if (!fn) {
       return {
         ok: false,
-        reason: `Expression '${expr}' is not an aggregate function call. runQuery requires every column to be COUNT/SUM/AVG/MIN/MAX/... — use present for tabular output.`,
+        reason: `Expression \`${expr}\` is not an aggregate function call. runQuery requires every column to be COUNT/SUM/AVG/MIN/MAX/... — use present for tabular output.`,
       };
     }
     if (!AGGREGATE_FUNCTIONS.has(fn[1]!.toUpperCase())) {
       return {
         ok: false,
-        reason: `'${fn[1]}' is not a known aggregate function. Allowed: ${[...AGGREGATE_FUNCTIONS].slice(0, 12).join(', ')}, … (or use present for non-aggregate output).`,
+        reason: `\`${fn[1]}\` is not a known aggregate function. Allowed: ${[...AGGREGATE_FUNCTIONS].slice(0, 12).join(', ')}, … (or use present for non-aggregate output).`,
       };
     }
   }
