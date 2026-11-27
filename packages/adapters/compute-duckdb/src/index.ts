@@ -115,3 +115,5 @@ class DuckDBCompute implements DuckDBComputeWithConnection {
 export function createDuckDBCompute(options: DuckDBComputeOptions = {}): DuckDBComputeWithConnection {
   return new DuckDBCompute(options);
 }
+
+export { createDuckDBAgentCompute } from './agent-compute';
