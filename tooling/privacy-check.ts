@@ -170,6 +170,7 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
   // --- Static check 7: the server tool profile (RFC 021) keeps the same boundary over AgentCompute.
   collectServerToolFindings(load(PATHS.serverTools), findings);
   collectPresentOutputFindings(load(PATHS.modelVisibility), findings);
+  collectDetectedSensitivityFindings(load(PATHS.modelVisibility), load(PATHS.serverTools), findings);
 
   return findings;
 }
@@ -230,6 +231,28 @@ function collectServerToolFindings(serverTools: string, findings: Finding[]): vo
     findings.push({
       rule: 'server.no-host-tools',
       message: 'server-tools.ts must not expose or import host tools (bash/read/write/edit).',
+    });
+  }
+}
+
+function collectDetectedSensitivityFindings(
+  modelVisibility: string,
+  serverTools: string,
+  findings: Finding[],
+): void {
+  const turnShape = modelVisibility.match(/export function turnResultShape\([\s\S]*?\n\}/)?.[0] ?? '';
+  const runQuery = toolBlock(serverTools, 'runQuery') ?? '';
+  const resolver = serverTools.match(/export async function resolveResultShape\([\s\S]*?\n\}/)?.[0] ?? '';
+  if (
+    !/detectSensitiveColumns\(/.test(turnShape) ||
+    !/shapeOfTurn\(\)/.test(runQuery) ||
+    !/resolveResultShape\(\s*ctx\s*,\s*catalog\.schemaProvider\s*\)/.test(serverTools) ||
+    !/if \(!columns\) return \{ shape: 'aggregate' \};/.test(resolver)
+  ) {
+    findings.push({
+      rule: 'server.runQuery.detected-sensitivity',
+      message:
+        'server `runQuery` must take its shape from the catalog (resolveResultShape -> turnResultShape with the detector) and fall back to level A without a catalog.',
     });
   }
 }

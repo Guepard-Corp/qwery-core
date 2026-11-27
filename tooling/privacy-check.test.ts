@@ -193,6 +193,31 @@ describe('privacy-check static invariants', () => {
       expect(rules(findings)).toContain('server.runQuery.answer-checked');
     });
 
+    test.each<[string, string, (src: string) => string]>([
+      [
+        'a turn shape without the detector',
+        'modelVisibility',
+        (src) => src.replace('...detectSensitiveColumns(', '...('),
+      ],
+      [
+        'a resolver that keeps level B without a catalog',
+        'serverTools',
+        (src) =>
+          src.replace(
+            "if (!columns) return { shape: 'aggregate' };",
+            'if (!columns) return resultShapeFor(ctx);',
+          ),
+      ],
+      [
+        'a runQuery shape built without the catalog',
+        'serverTools',
+        (src) => src.replace('const shape = await shapeOfTurn();', 'const shape = resultShapeFor(ctx);'),
+      ],
+    ])('flags %s', (_label, path, replace) => {
+      const findings = collectFindings(tamper(PATHS[path as keyof typeof PATHS], replace));
+      expect(rules(findings)).toContain('server.runQuery.detected-sensitivity');
+    });
+
     test('flags a domain toPresentOutput that carries rows', () => {
       const findings = collectFindings(
         tamper(PATHS.modelVisibility, (src) =>
