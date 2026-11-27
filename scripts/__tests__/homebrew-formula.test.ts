@@ -22,6 +22,10 @@ describe('renderFormula', () => {
     expect(blockOf(formula, 'on_linux', 'on_intel')).toContain(`sha256 "${'c'.repeat(64)}"`);
   });
 
+  test('marks the install as managed by Homebrew so the binary does not update itself', () => {
+    expect(renderFormula('1.4.0', checksums)).toContain('QWERY_INSTALL_SOURCE: "homebrew"');
+  });
+
   test('checks the installed binary with --version', () => {
     expect(renderFormula('1.4.0', checksums)).toContain('shell_output("#{bin}/qwery --version")');
   });

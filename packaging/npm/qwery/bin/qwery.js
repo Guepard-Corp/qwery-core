@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const platformPackage = `@qwery/cli-${process.platform}-${process.arch}`;
 
@@ -12,6 +14,11 @@ function resolveLibDir() {
   } catch {
     return undefined;
   }
+}
+
+function installSource() {
+  const launcher = realpathSync(fileURLToPath(import.meta.url));
+  return launcher.includes(`${sep}.bun${sep}`) ? 'bun' : 'npm';
 }
 
 function prependPath(dir, current) {
@@ -32,6 +39,7 @@ const result = spawnSync(join(libDir, 'qwery-bin'), process.argv.slice(2), {
   stdio: 'inherit',
   env: {
     ...process.env,
+    QWERY_INSTALL_SOURCE: installSource(),
     DYLD_LIBRARY_PATH: prependPath(libDir, process.env.DYLD_LIBRARY_PATH),
     LD_LIBRARY_PATH: prependPath(libDir, process.env.LD_LIBRARY_PATH),
   },

@@ -7,9 +7,10 @@ const LAUNCHER = join(import.meta.dir, '..', '..', 'packaging', 'npm', 'qwery', 
 const platformPackage = `@qwery/cli-${process.platform}-${process.arch}`;
 const roots: string[] = [];
 
-function installLauncher(): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'qwery-launcher-')));
-  roots.push(root);
+function installLauncher(prefix = ''): string {
+  const tempDir = realpathSync(mkdtempSync(join(tmpdir(), 'qwery-launcher-')));
+  roots.push(tempDir);
+  const root = join(tempDir, prefix);
   const binDir = join(root, 'node_modules', 'qwery', 'bin');
   mkdirSync(binDir, { recursive: true });
   cpSync(LAUNCHER, join(binDir, 'qwery.js'));
@@ -36,12 +37,19 @@ afterEach(() => {
 describe('qwery npm launcher', () => {
   test('runs the platform binary with its arguments and the bundled lib dir on the loader path', () => {
     const root = installLauncher();
-    installFakeBinary(root, 'echo "$@"; echo "$LD_LIBRARY_PATH"');
+    installFakeBinary(root, 'echo "$@"; echo "$LD_LIBRARY_PATH"; echo "$QWERY_INSTALL_SOURCE"');
     const result = runLauncher(root, ['--version']);
-    const [args, libraryPath] = result.stdout.toString().trim().split('\n');
+    const [args, libraryPath, source] = result.stdout.toString().trim().split('\n');
     expect(result.exitCode).toBe(0);
     expect(args).toBe('--version');
+    expect(source).toBe('npm');
     expect(libraryPath?.startsWith(join(root, 'node_modules', platformPackage, 'lib'))).toBe(true);
+  });
+
+  test('marks a global Bun install as managed by Bun', () => {
+    const root = installLauncher(join('.bun', 'install', 'global'));
+    installFakeBinary(root, 'echo "$QWERY_INSTALL_SOURCE"');
+    expect(runLauncher(root, []).stdout.toString().trim()).toBe('bun');
   });
 
   test('propagates the exit code of the binary', () => {

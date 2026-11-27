@@ -51,8 +51,9 @@ ${osBlock('linux', version, checksums)}
   def install
     libexec.install "lib"
     (bin/"qwery").write_env_script libexec/"lib/qwery-bin",
-      DYLD_LIBRARY_PATH: libexec/"lib",
-      LD_LIBRARY_PATH:   libexec/"lib"
+      DYLD_LIBRARY_PATH:    libexec/"lib",
+      LD_LIBRARY_PATH:      libexec/"lib",
+      QWERY_INSTALL_SOURCE: "homebrew"
   end
 
   test do
