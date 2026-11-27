@@ -25,6 +25,50 @@ describe('privacy-check static invariants', () => {
     expect(collectFindings(realSource)).toEqual([]);
   });
 
+  describe('AgentCompute over DuckDB (agent-compute.ts)', () => {
+    test('flags a runSql that skips the shape validator', () => {
+      const findings = collectFindings(
+        tamper(PATHS.agentComputeDuckdb, (src) =>
+          src.replace('validateAgentQuery(statement, shape)', '{ ok: true as const }'),
+        ),
+      );
+      expect(rules(findings)).toContain('agent-compute.groups-validator');
+    });
+
+    test('flags a runSql that validates only after executing', () => {
+      const findings = collectFindings(
+        tamper(PATHS.agentComputeDuckdb, (src) =>
+          src
+            .replace(
+              'const query = validateAgentQuery(statement, shape);',
+              'const early = await compute.runSql(statement);\n      const query = validateAgentQuery(statement, shape);',
+            )
+            .replace(
+              'const result = await withRedactedErrors(() => compute.runSql(bounded));',
+              'const result = early;',
+            ),
+        ),
+      );
+      expect(rules(findings)).toContain('agent-compute.groups-validator');
+    });
+
+    test('flags a runSql that returns without checking the answer size', () => {
+      const findings = collectFindings(
+        tamper(PATHS.agentComputeDuckdb, (src) =>
+          src.replace('validateAgentAnswer(answer, shape)', '{ ok: true }'),
+        ),
+      );
+      expect(rules(findings)).toContain('agent-compute.answer-size');
+    });
+
+    test('flags engine errors that are not redacted', () => {
+      const findings = collectFindings(
+        tamper(PATHS.agentComputeDuckdb, (src) => src.replaceAll('redactLiterals(', 'String(')),
+      );
+      expect(rules(findings)).toContain('agent-compute.redacted-errors');
+    });
+  });
+
   describe('audit toolset (db-audit.ts)', () => {
     test('flags an audit tool reading a non-catalog (user) relation', () => {
       const findings = collectFindings(

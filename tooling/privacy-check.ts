@@ -36,6 +36,7 @@ export const PATHS = {
   tools: 'packages/agent-factory-sdk/src/tools.ts',
   serverTools: 'packages/agent-factory-sdk/src/server-tools.ts',
   computeDuckdb: 'packages/adapters/compute-duckdb/src/index.ts',
+  agentComputeDuckdb: 'packages/adapters/compute-duckdb/src/agent-compute.ts',
   telemetryActions: 'apps/cli/src/infra/telemetry-actions.ts',
   dbAudit: 'packages/agent-factory-sdk/src/tools/db-audit.ts',
   pgNative: 'packages/agent-factory-sdk/src/tools/pg-native.ts',
@@ -124,6 +125,8 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
     });
   }
 
+  collectAgentComputeFindings(load, findings);
+
   // --- Static check 4: telemetry redaction layer reads no personal-data fields.
   // All TUI telemetry routes through `telemetry-actions.ts`. If that module never
   // reads the content-bearing fields of a tool result/input, it cannot forward
@@ -210,6 +213,33 @@ function collectServerToolFindings(serverTools: string, findings: Finding[]): vo
     findings.push({
       rule: 'server.no-host-tools',
       message: 'server-tools.ts must not expose or import host tools (bash/read/write/edit).',
+    });
+  }
+}
+
+function collectAgentComputeFindings(load: (rel: string) => string, findings: Finding[]): void {
+  const agentCompute = load(PATHS.agentComputeDuckdb);
+  const runSql = agentCompute.match(/async runSql\([\s\S]*?\n {4}\},?\n/)?.[0] ?? '';
+  if (!/validateAgentQuery\(\s*statement\s*,\s*shape\s*\)[\s\S]*?compute\.runSql\(/.test(runSql)) {
+    findings.push({
+      rule: 'agent-compute.groups-validator',
+      message: 'AgentCompute.runSql must call validateAgentQuery(statement, shape) before executing.',
+    });
+  }
+  if (
+    !/compute\.runSql\([\s\S]*?validateAgentAnswer\(\s*answer\s*,\s*shape\s*\)[\s\S]*?return answer/.test(
+      runSql,
+    )
+  ) {
+    findings.push({
+      rule: 'agent-compute.answer-size',
+      message: 'AgentCompute.runSql must check validateAgentAnswer(answer, shape) before returning.',
+    });
+  }
+  if (!/redactLiterals\(/.test(agentCompute)) {
+    findings.push({
+      rule: 'agent-compute.redacted-errors',
+      message: 'AgentCompute must redact literals from engine errors before they reach the model.',
     });
   }
 }

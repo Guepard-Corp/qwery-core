@@ -41,6 +41,7 @@
     "packages/domain",
     "packages/application",
     "packages/telemetry",
+    "packages/conformance",
     "packages/agent-factory-sdk",
     "packages/extension-sdk",
     "packages/adapters/branching-gfs",
