@@ -3,10 +3,6 @@ import { existsSync, promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-const HOME = homedir();
-const WORKSPACE_ROOT = process.cwd();
-/** qwery's private state dir: master key, persistence DB, config, plus benign subdirs. */
-const QWERY_HOME = path.join(HOME, '.qwery');
 /**
  * Subdirs of `~/.qwery` that ARE legitimate for tools to read: user-authored
  * agent assets (skills, agents, commands, hooks, prompts, templates, plugins,
@@ -38,8 +34,20 @@ const QWERY_OPEN_SUBDIRS = [
   'statusline',
   'plugins',
 ] as const;
-const QWERY_OPEN_PATHS = QWERY_OPEN_SUBDIRS.map((d) => path.join(QWERY_HOME, d));
-const ALLOWED_ROOTS = [WORKSPACE_ROOT, ...QWERY_OPEN_PATHS];
+interface HostPaths {
+  workspaceRoot: string;
+  qweryHome: string;
+  qweryOpenPaths: string[];
+  allowedRoots: string[];
+}
+
+// Resolved per call, not at import, so loading this package in a multi-tenant server reads no host state.
+function hostPaths(): HostPaths {
+  const workspaceRoot = process.cwd();
+  const qweryHome = path.join(homedir(), '.qwery');
+  const qweryOpenPaths = QWERY_OPEN_SUBDIRS.map((d) => path.join(qweryHome, d));
+  return { workspaceRoot, qweryHome, qweryOpenPaths, allowedRoots: [workspaceRoot, ...qweryOpenPaths] };
+}
 
 export const BASH_TIMEOUT_MS = 30_000;
 export const BASH_MAX_OUTPUT_BYTES = 64 * 1024;
@@ -76,13 +84,17 @@ export function assertBashCommandAllowed(command: string): void {
  * `~/.qwery`, then re-allow the benign subdirs. Unlike the static guard, this
  * cannot be bypassed with env vars, encoding, or indirection.
  */
-const SANDBOX_AVAILABLE = process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
-const SANDBOX_PROFILE = [
-  '(version 1)',
-  '(allow default)',
-  `(deny file-read* file-write* (subpath "${QWERY_HOME}"))`,
-  ...QWERY_OPEN_PATHS.map((p) => `(allow file-read* file-write* (subpath "${p}"))`),
-].join('\n');
+function isSandboxExecAvailable(): boolean {
+  return process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
+}
+function sandboxProfile({ qweryHome, qweryOpenPaths }: HostPaths): string {
+  return [
+    '(version 1)',
+    '(allow default)',
+    `(deny file-read* file-write* (subpath "${qweryHome}"))`,
+    ...qweryOpenPaths.map((p) => `(allow file-read* file-write* (subpath "${p}"))`),
+  ].join('\n');
+}
 
 /**
  * Linux kernel-enforced equivalent via bubblewrap: pass the whole filesystem
@@ -93,8 +105,9 @@ const SANDBOX_PROFILE = [
 const BWRAP_BIN = '/usr/bin/bwrap';
 
 export function bwrapArgs(command: string): string[] {
-  const args = ['--dev-bind', '/', '/', '--tmpfs', QWERY_HOME];
-  for (const p of QWERY_OPEN_PATHS) {
+  const { qweryHome, qweryOpenPaths } = hostPaths();
+  const args = ['--dev-bind', '/', '/', '--tmpfs', qweryHome];
+  for (const p of qweryOpenPaths) {
     if (existsSync(p)) args.push('--bind', p, p);
   }
   args.push('--', 'bash', '-c', command);
@@ -130,11 +143,12 @@ function detectBwrap(): Promise<boolean> {
  * resolved path escapes them all — notably qwery's secrets. ADR #18.
  */
 export function resolveSafePath(input: string): string {
-  const resolved = path.resolve(WORKSPACE_ROOT, input);
-  for (const root of ALLOWED_ROOTS) {
+  const { workspaceRoot, allowedRoots } = hostPaths();
+  const resolved = path.resolve(workspaceRoot, input);
+  for (const root of allowedRoots) {
     if (resolved === root || resolved.startsWith(root + path.sep)) return resolved;
   }
-  throw new Error(`Path "${input}" resolves outside the allowed roots. Allowed: ${ALLOWED_ROOTS.join(', ')}`);
+  throw new Error(`Path "${input}" resolves outside the allowed roots. Allowed: ${allowedRoots.join(', ')}`);
 }
 
 export interface BashResult {
@@ -160,15 +174,16 @@ export async function runBash(command: string): Promise<BashResult> {
   assertBashCommandAllowed(command);
   let bin = 'bash';
   let args: string[] = ['-c', command];
-  if (SANDBOX_AVAILABLE) {
+  const paths = hostPaths();
+  if (isSandboxExecAvailable()) {
     bin = 'sandbox-exec';
-    args = ['-p', SANDBOX_PROFILE, 'bash', '-c', command];
+    args = ['-p', sandboxProfile(paths), 'bash', '-c', command];
   } else if (await detectBwrap()) {
     bin = BWRAP_BIN;
     args = bwrapArgs(command);
   }
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(bin, args, { cwd: WORKSPACE_ROOT });
+    const child = spawn(bin, args, { cwd: paths.workspaceRoot });
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
@@ -242,7 +257,7 @@ export async function readFileSafe(input: string): Promise<ReadResult> {
     const truncated = bytesRead > READ_MAX_BYTES;
     const slice = buf.subarray(0, Math.min(bytesRead, READ_MAX_BYTES));
     return {
-      path: path.relative(WORKSPACE_ROOT, fullPath) || fullPath,
+      path: path.relative(process.cwd(), fullPath) || fullPath,
       content: slice.toString('utf-8'),
       bytes: stat.size,
       truncated,
@@ -265,7 +280,7 @@ export async function writeFileSafe(input: string, content: string): Promise<Wri
   await fs.mkdir(path.dirname(fullPath), { recursive: true });
   await fs.writeFile(fullPath, content, 'utf-8');
   return {
-    path: path.relative(WORKSPACE_ROOT, fullPath) || fullPath,
+    path: path.relative(process.cwd(), fullPath) || fullPath,
     bytes: Buffer.byteLength(content, 'utf-8'),
   };
 }

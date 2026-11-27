@@ -9,7 +9,7 @@ import {
 } from '@qwery/domain';
 import { tool } from 'ai';
 import { z } from 'zod';
-import { editFile } from './edit-tool';
+import { createFileLocks, editFile, type FileLocks } from './edit-tool';
 import { renderTemplate, validateTemplateColumns } from './mustache-helpers';
 import { readFileSafe, runBash, writeFileSafe } from './system-tools';
 import {
@@ -58,6 +58,7 @@ export interface BuildToolsOptions {
   preferSourceEngine?: boolean;
   logger?: Logger;
   signal?: AbortSignal;
+  fileLocks?: FileLocks;
 }
 
 export function buildTools({
@@ -72,6 +73,7 @@ export function buildTools({
   preferSourceEngine,
   logger,
   signal,
+  fileLocks = createFileLocks(),
 }: BuildToolsOptions) {
   const track = createTracker(onEvent);
 
@@ -305,7 +307,7 @@ export function buildTools({
       }),
       execute: async ({ path: target, edits }) =>
         track('edit', { path: target, edits }, async () => {
-          const result = await editFile(target, edits);
+          const result = await editFile(target, edits, fileLocks);
           return {
             ui: {
               kind: 'edit',
