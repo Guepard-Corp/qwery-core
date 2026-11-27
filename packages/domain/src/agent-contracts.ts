@@ -4,10 +4,14 @@ export type ModelVisibilityLevel = 'A' | 'B';
 
 export const DEFAULT_MAX_GROUPS = 20;
 export const MAX_GROUPS_LIMIT = 100;
+export const DEFAULT_MIN_GROUP_SIZE = 5;
+export const MIN_GROUP_SIZE_FLOOR = 2;
+export const MIN_GROUP_SIZE_LIMIT = 100;
 
 export interface ModelVisibility {
   level: ModelVisibilityLevel;
   maxGroups: number;
+  minGroupSize?: number;
 }
 
 export const STRICT_VISIBILITY: ModelVisibility = {
@@ -38,7 +42,7 @@ export interface TurnContext {
 
 export type AgentResultShape =
   | { shape: 'aggregate'; sensitiveColumns?: string[] }
-  | { shape: 'groups'; maxGroups: number; sensitiveColumns: string[] };
+  | { shape: 'groups'; maxGroups: number; minGroupSize?: number; sensitiveColumns: string[] };
 
 export type AggregateAnswer =
   | { shape: 'aggregate'; row: Record<string, unknown> }

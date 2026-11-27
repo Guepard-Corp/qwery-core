@@ -477,18 +477,23 @@ describe('resultShapeFor', () => {
         ],
       }),
     );
-    expect(shape).toEqual({ shape: 'groups', maxGroups: 100, sensitiveColumns: ['users.email'] });
+    expect(shape).toEqual({
+      shape: 'groups',
+      maxGroups: 100,
+      minGroupSize: 5,
+      sensitiveColumns: ['users.email'],
+    });
   });
 
   test('level B runQuery returns groups to the model', async () => {
     const recording = recordingModel([
-      { toolName: 'runQuery', input: { sql: 'SELECT country, COUNT(*) FROM users GROUP BY country' } },
+      { toolName: 'runQuery', input: { sql: 'SELECT country, COUNT(*) AS n FROM users GROUP BY country' } },
     ]);
     const shapes: AgentResultShape[] = [];
     const compute: AgentCompute = {
       runSql: async (_ctx, _sql, shape) => {
         shapes.push(shape);
-        return { shape: 'groups', groups: [{ country: 'FR', count: 3 }] };
+        return { shape: 'groups', groups: [{ country: 'FR', n: 7 }] };
       },
       describeSql: async () => ({ columns: [] }),
       present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
@@ -505,7 +510,7 @@ describe('resultShapeFor', () => {
         userMessage('by country'),
       ]),
     );
-    expect(shapes).toEqual([{ shape: 'groups', maxGroups: 20, sensitiveColumns: [] }]);
+    expect(shapes).toEqual([{ shape: 'groups', maxGroups: 20, minGroupSize: 5, sensitiveColumns: [] }]);
     expect(JSON.stringify(recording.prompts)).toContain('"country":"FR"');
   });
 
@@ -569,14 +574,21 @@ describe('server runQuery enforces the visibility level', () => {
   });
 
   test('more groups than maxGroups from compute are refused', async () => {
-    const { recording, runtime } = serverRuntimeOver('SELECT country, COUNT(*) FROM users GROUP BY country', {
-      runSql: async () => ({
-        shape: 'groups',
-        groups: [{ country: 'FR' }, { country: 'DE' }, { country: ROW_SECRET }],
-      }),
-      describeSql: async () => ({ columns: [] }),
-      present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
-    });
+    const { recording, runtime } = serverRuntimeOver(
+      'SELECT country, COUNT(*) AS n FROM users GROUP BY country',
+      {
+        runSql: async () => ({
+          shape: 'groups',
+          groups: [
+            { country: 'FR', n: 9 },
+            { country: 'DE', n: 9 },
+            { country: ROW_SECRET, n: 9 },
+          ],
+        }),
+        describeSql: async () => ({ columns: [] }),
+        present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
+      },
+    );
     await collect(runtime.runTurn(sensitiveEmail, [userMessage('by country')]));
     expect(JSON.stringify(recording.prompts)).not.toContain(ROW_SECRET);
   });
@@ -590,7 +602,71 @@ describe('server runQuery enforces the visibility level', () => {
       present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
     });
     await collect(runtime.runTurn(turnContext(), [userMessage('count')]));
-    expect(JSON.stringify(recording.prompts)).toContain('Could not convert string');
+    expect(JSON.stringify(recording.prompts)).toContain('[type-error]');
+    expect(JSON.stringify(recording.prompts)).not.toContain(ROW_SECRET);
+  });
+});
+
+describe('server runQuery enforces the minimum group size', () => {
+  const grouped = turnContext({ visibility: { level: 'B', maxGroups: 20, minGroupSize: 5 } });
+
+  function runtimeAnswering(groups: Record<string, unknown>[]) {
+    const recording = recordingModel([
+      { toolName: 'runQuery', input: { sql: 'SELECT country, COUNT(*) AS n FROM users GROUP BY country' } },
+    ]);
+    const runtime = createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: {
+        runSql: async () => ({ shape: 'groups', groups }),
+        describeSql: async () => ({ columns: [] }),
+        present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
+      },
+      llm: llmOf(recording.model),
+      logger: silentLogger,
+      catalogFor: () => catalogWith([{ table: 'users', name: 'country' }]),
+    });
+    return { recording, runtime };
+  }
+
+  test('a group of fewer than k rows refuses the whole answer', async () => {
+    const { recording, runtime } = runtimeAnswering([
+      { country: 'FR', n: 12 },
+      { country: 'LU', n: 1 },
+    ]);
+    await collect(runtime.runTurn(grouped, [userMessage('by country')]));
+    expect(JSON.stringify(recording.prompts)).toContain('[small-group]');
+    expect(JSON.stringify(recording.prompts)).not.toContain('"country":"LU"');
+    expect(JSON.stringify(recording.prompts)).not.toContain('"country":"FR"');
+  });
+
+  test('groups of at least k rows reach the model', async () => {
+    const { recording, runtime } = runtimeAnswering([{ country: 'FR', n: 5 }]);
+    await collect(runtime.runTurn(grouped, [userMessage('by country')]));
+    expect(JSON.stringify(recording.prompts)).toContain('"country":"FR"');
+  });
+});
+
+describe('server runQuery never relays engine free text', () => {
+  test('a Postgres error quoting a value in double quotes reaches the model as a code', async () => {
+    const recording = recordingModel([
+      { toolName: 'runQuery', input: { sql: 'SELECT COUNT(*) FROM users' } },
+    ]);
+    const runtime = createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: {
+        runSql: async () => {
+          throw new Error(`invalid input syntax for type integer: "${ROW_SECRET}"`);
+        },
+        describeSql: async () => {
+          throw new Error(`invalid input syntax for type integer: "${ROW_SECRET}"`);
+        },
+        present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
+      },
+      llm: llmOf(recording.model),
+      logger: silentLogger,
+    });
+    await collect(runtime.runTurn(turnContext(), [userMessage('count')]));
+    expect(JSON.stringify(recording.prompts)).toContain('[type-error]');
     expect(JSON.stringify(recording.prompts)).not.toContain(ROW_SECRET);
   });
 });
@@ -638,11 +714,13 @@ describe('server runQuery detects personal data without classifications', () => 
   });
 
   test('a non-personal group key still answers groups and names the detected column', async () => {
-    const { compute, shapes } = groupsCompute([{ region: 'eu', n: 2 }]);
+    const { compute, shapes } = groupsCompute([{ region: 'eu', n: 6 }]);
     const sql = 'SELECT region, COUNT(*) AS n FROM users GROUP BY region';
     const { recording, runtime } = runtimeFor(sql, compute, usersCatalog);
     await collect(runtime.runTurn(grouped, [userMessage('by region')]));
-    expect(shapes).toEqual([{ shape: 'groups', maxGroups: 20, sensitiveColumns: ['users.email'] }]);
+    expect(shapes).toEqual([
+      { shape: 'groups', maxGroups: 20, minGroupSize: 5, sensitiveColumns: ['users.email'] },
+    ]);
     expect(JSON.stringify(recording.prompts)).toContain('"region":"eu"');
   });
 
@@ -656,7 +734,12 @@ describe('server runQuery detects personal data without classifications', () => 
       }),
       [{ datasourceId: 'ds-1', table: 'users', column: 'email', type: 'VARCHAR' }],
     );
-    expect(shape).toEqual({ shape: 'groups', maxGroups: 20, sensitiveColumns: ['users.email'] });
+    expect(shape).toEqual({
+      shape: 'groups',
+      maxGroups: 20,
+      minGroupSize: 5,
+      sensitiveColumns: ['users.email'],
+    });
   });
 
   test.each<[string, TurnCatalog | undefined]>([
@@ -675,7 +758,7 @@ describe('server runQuery detects personal data without classifications', () => 
     ],
     ['a catalog missing the attached datasource', { schemaProvider: { listSchemas: async () => [] } }],
   ])('level B falls back to level A with %s', async (_label, catalog) => {
-    const { compute, shapes } = groupsCompute([{ region: 'eu', n: 2 }]);
+    const { compute, shapes } = groupsCompute([{ region: 'eu', n: 6 }]);
     const sql = 'SELECT region, COUNT(*) AS n FROM users GROUP BY region';
     const { recording, runtime } = runtimeFor(sql, compute, catalog);
     await collect(runtime.runTurn(grouped, [userMessage('by region')]));

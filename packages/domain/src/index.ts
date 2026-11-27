@@ -5,6 +5,7 @@ export * from './column-classification';
 export * from './common';
 export * from './datasource-meta';
 export * from './entities';
+export * from './model-safe-error';
 export * from './model-visibility';
 export * from './model-visibility-config';
 export * from './ports';

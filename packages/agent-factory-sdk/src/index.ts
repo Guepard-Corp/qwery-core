@@ -43,6 +43,7 @@ export {
   type ServerToolName,
   type ServerToolsOptions,
   type TurnCatalog,
+  type TurnShapeContext,
 } from './server-tools';
 export {
   type AgentToolDeps,

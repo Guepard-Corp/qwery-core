@@ -11,7 +11,10 @@ export type Track = <TLlm>(
   fn: () => Promise<{ ui: ToolResult; llm: TLlm }>,
 ) => Promise<TLlm | { ok: false; error: string }>;
 
-export function createTracker(onEvent: (event: ToolEvent) => void): Track {
+export function createTracker(
+  onEvent: (event: ToolEvent) => void,
+  modelErrorOf: (err: unknown) => string = (err) => (err instanceof Error ? err.message : String(err)),
+): Track {
   let counter = 0;
   const newId = (name: ToolName) => `${name}-${++counter}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -34,7 +37,7 @@ export function createTracker(onEvent: (event: ToolEvent) => void): Track {
         input,
         output: { kind: 'error', message },
       });
-      return { ok: false, error: message };
+      return { ok: false, error: modelErrorOf(err) };
     }
   };
 }

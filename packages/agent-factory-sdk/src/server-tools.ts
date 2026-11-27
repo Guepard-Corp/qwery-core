@@ -57,11 +57,15 @@ type Failure = { ok: false; error: string };
 
 function failure(err: unknown): Failure {
   const output = toModelError(err);
-  return output.ok ? { ok: false, error: 'Unknown error' } : output;
+  return output.ok ? { ok: false, error: '[engine-error] The query failed in the engine.' } : output;
+}
+
+function errorCodeOf(failed: Failure): string {
+  return failed.error.match(/^\[([^\]]+)\]/)?.[1] ?? 'engine-error';
 }
 
 export function resultShapeFor(
-  ctx: TurnContext,
+  ctx: TurnShapeContext,
   catalogColumns: readonly ClassifiableColumn[] = [],
 ): AgentResultShape {
   return turnResultShape(ctx, catalogColumns);
@@ -77,7 +81,7 @@ function catalogColumnsOf(info: DatasourceSchemaInfo): ClassifiableColumn[] {
 }
 
 async function attachedCatalogColumns(
-  ctx: TurnContext,
+  ctx: TurnShapeContext,
   schemaProvider: DatasourceSchemaProvider | undefined,
 ): Promise<ClassifiableColumn[] | undefined> {
   if (!schemaProvider) return undefined;
@@ -92,13 +96,18 @@ async function attachedCatalogColumns(
   return columns;
 }
 
+export type TurnShapeContext = Pick<TurnContext, 'visibility' | 'classifications' | 'datasourceIds'>;
+
+function strictTurnOf(ctx: TurnShapeContext): TurnShapeContext {
+  return { ...ctx, visibility: { ...ctx.visibility, level: 'A' } };
+}
+
 export async function resolveResultShape(
-  ctx: TurnContext,
+  ctx: TurnShapeContext,
   schemaProvider: DatasourceSchemaProvider | undefined,
 ): Promise<AgentResultShape> {
-  if (ctx.visibility.level === 'A') return { shape: 'aggregate' };
   const columns = await attachedCatalogColumns(ctx, schemaProvider);
-  if (!columns) return { shape: 'aggregate' };
+  if (!columns) return resultShapeFor(strictTurnOf(ctx));
   return resultShapeFor(ctx, columns);
 }
 
@@ -151,11 +160,13 @@ export function buildServerTools({ ctx, agentCompute, catalog, logger }: ServerT
           const check = validateAgentQuery(sql, shape);
           if (!check.ok) throw new AgentQueryRejectedError(check);
           const answer = await agentCompute.runSql(ctx, sql, shape);
-          const verdict = validateAgentAnswer(answer, shape);
+          const verdict = validateAgentAnswer(answer, shape, sql);
           if (!verdict.ok) throw new AgentQueryRejectedError(verdict);
           return toModelOutput(answer);
         } catch (err) {
-          return failure(err);
+          const failed = failure(err);
+          logger.debug('tool.failed', { conversationId: ctx.conversationId, code: errorCodeOf(failed) });
+          return failed;
         }
       },
     }),
@@ -169,7 +180,9 @@ export function buildServerTools({ ctx, agentCompute, catalog, logger }: ServerT
           const schema = await agentCompute.describeSql(ctx, sql);
           return toDescribeOutput(schema);
         } catch (err) {
-          return failure(err);
+          const failed = failure(err);
+          logger.debug('tool.failed', { conversationId: ctx.conversationId, code: errorCodeOf(failed) });
+          return failed;
         }
       },
     }),
@@ -189,7 +202,9 @@ export function buildServerTools({ ctx, agentCompute, catalog, logger }: ServerT
           const reference = await agentCompute.present(ctx, sql);
           return template === undefined ? reference : { ...reference, template };
         } catch (err) {
-          return failure(err);
+          const failed = failure(err);
+          logger.debug('tool.failed', { conversationId: ctx.conversationId, code: errorCodeOf(failed) });
+          return failed;
         }
       },
       toModelOutput: ({ output }: { output: PresentOutput }) => ({
