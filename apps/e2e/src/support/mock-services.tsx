@@ -1,6 +1,7 @@
 import { createGfsBranching } from '@qwery/adapter-branching-gfs';
 import { createDuckDBCompute } from '@qwery/adapter-compute-duckdb';
 import { createSqlitePersistence } from '@qwery/adapter-persistence-sqlite';
+import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_STEPS } from '@qwery/agent-factory-sdk';
 import type { AppServices } from '@qwery/cli/services';
 import type {
   ConfigStore,
@@ -255,6 +256,7 @@ export function makeMockServices(opts: MockServicesOptions = {}): AppServices {
   const base: AppServices = {
     compute,
     llm,
+    agentLimits: { maxSteps: DEFAULT_MAX_STEPS, maxRetries: DEFAULT_MAX_RETRIES, logReportText: false },
     configStore,
     logger: silentLogger,
     telemetry: NullTelemetry,

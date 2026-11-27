@@ -21,6 +21,7 @@ import '@qwery/extension-duckdb';
 import '@qwery/extension-mysql';
 import '@qwery/extension-clickhouse-node';
 import { App } from './app';
+import { readAgentLimits } from './infra/agent-limits';
 import { createFileConfigStore } from './infra/config';
 import { createAttachedDatasourcesRegistry } from './infra/datasources';
 import { createFileLogger } from './infra/logger';
@@ -57,6 +58,7 @@ const currentProject = await ProjectUseCases.resolveCurrentProject(
 const services: AppServices = {
   compute,
   llm: createAiSdkLLM(configStore),
+  agentLimits: readAgentLimits(process.env),
   configStore,
   logger,
   telemetry,
