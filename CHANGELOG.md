@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.2.9] - 2026-11-27
+
+### Added
+- `TurnContext.messageId`: the host's id for the answer it will persist. `runTurn` streams it in the `start` chunk, so the streamed answer and the stored message share one id; without it the runtime generates an id per turn. A step-limit finalization still streams a single `start` chunk.
+
 ## [0.2.8] - 2026-11-27
 
 ### Security
