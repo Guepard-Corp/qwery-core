@@ -1,10 +1,32 @@
 {
   "name": "@qwery/telemetry",
   "version": "0.0.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Guepard-Corp/qwery-core.git",
+    "directory": "packages/telemetry"
+  },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./events": "./src/events/index.ts"
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./events": {
+      "bun": "./src/events/index.ts",
+      "types": "./dist/events/index.d.ts",
+      "import": "./dist/events/index.js"
+    }
+  },
+  "files": ["dist", "!dist/**/*.map"],
+  "scripts": {
+    "build": "bun ../../tooling/build-package.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "dependencies": {
     "@qwery/domain": "workspace:*",

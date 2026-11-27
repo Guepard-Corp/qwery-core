@@ -9,6 +9,7 @@
     // meaningless and trips TS4094 on ink's render() result (private _lastFrame).
     "declaration": false,
     "declarationMap": false,
+    "emitDeclarationOnly": false,
     "types": ["bun"]
   },
   "include": ["src/**/*"]

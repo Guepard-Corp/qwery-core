@@ -95,7 +95,7 @@ module.exports = {
     tsPreCompilationDeps: true,
     enhancedResolveOptions: {
       exportsFields: ['exports'],
-      conditionNames: ['import', 'require', 'node', 'default'],
+      conditionNames: ['bun', 'import', 'require', 'node', 'default'],
     },
     reporterOptions: { text: { highlightFocused: true } },
   },
