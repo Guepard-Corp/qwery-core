@@ -16,7 +16,7 @@ export type { AgentRunOptions, AgentRunResult } from './agent-types';
 /**
  * Tool-call steps the model may take per turn before the loop stops. A thorough
  * task (e.g. a full database audit) can legitimately need many tool calls, so
- * this is generous; callers override it with `maxSteps`. When the ceiling is hit
+ * this is generous. When the ceiling is hit
  * mid-tool-calling, {@link runAgent} runs a tool-less finalization pass so the
  * user still gets a written answer instead of an empty turn.
  */
@@ -27,7 +27,7 @@ export const DEFAULT_MAX_STEPS = 100;
  * failures (HTTP 429 rate limits, 5xx) with exponential backoff, so a long
  * multi-step audit survives a transient `too_many_requests` instead of dying
  * mid-run — the backoff also lets a per-minute token quota recover. Higher than
- * the SDK default of 2; callers override it with `maxRetries`.
+ * the SDK default of 2.
  */
 export const DEFAULT_MAX_RETRIES = 5;
 

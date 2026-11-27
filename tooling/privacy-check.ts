@@ -167,7 +167,6 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
   // data table's rows". These guards pin that structurally; see ADR #28.
   collectAuditFindings(load, findings);
 
-  // --- Static check 7: the server tool profile (RFC 021) keeps the same boundary over AgentCompute.
   collectServerToolFindings(load(PATHS.serverTools), findings);
   collectPresentOutputFindings(load(PATHS.modelVisibility), findings);
   collectDetectedSensitivityFindings(load(PATHS.modelVisibility), load(PATHS.serverTools), findings);
