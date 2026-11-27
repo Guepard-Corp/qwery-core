@@ -8,6 +8,8 @@
   },
   "exports": {
     "./app": "./src/app.tsx",
+    "./datasources": "./src/infra/datasources.ts",
+    "./headless": "./src/headless/run-headless.ts",
     "./services": "./src/services.tsx"
   },
   "scripts": {

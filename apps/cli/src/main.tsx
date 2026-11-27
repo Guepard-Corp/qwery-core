@@ -21,12 +21,17 @@ import '@qwery/extension-duckdb';
 import '@qwery/extension-mysql';
 import '@qwery/extension-clickhouse-node';
 import { App } from './app';
+import { parseCliInvocation } from './headless/headless-args';
+import { EXIT_USER_ERROR, runHeadless } from './headless/run-headless';
 import { readAgentLimits } from './infra/agent-limits';
 import { createFileConfigStore } from './infra/config';
 import { createAttachedDatasourcesRegistry } from './infra/datasources';
+import { listLocalApps } from './infra/local-apps';
 import { createFileLogger } from './infra/logger';
 import { qweryDatabasePath } from './infra/qwery-home';
 import { createSecretVault } from './infra/secret-vault';
+import { listLocalSkills } from './infra/skills';
+import { listLocalSubagents } from './infra/subagents';
 import { getAnonymousId } from './infra/telemetry';
 import { createUpdater } from './infra/updater';
 import { getAppVersion, versionFlagOutput } from './infra/version';
@@ -36,6 +41,12 @@ const versionOutput = versionFlagOutput(process.argv.slice(2), getAppVersion());
 if (versionOutput !== undefined) {
   process.stdout.write(`${versionOutput}\n`);
   process.exit(0);
+}
+
+const invocation = parseCliInvocation(process.argv.slice(2));
+if (invocation.mode === 'invalid') {
+  process.stderr.write(`qwery: ${invocation.message}\n`);
+  process.exit(EXIT_USER_ERROR);
 }
 
 const configStore = createFileConfigStore();
@@ -82,6 +93,18 @@ const services: AppServices = {
   updater: createUpdater({ logger, currentGfsVersion: () => branching.version() }),
   currentProject,
 };
+
+if (invocation.mode === 'headless') {
+  const outcome = await runHeadless(
+    services,
+    { listApps: listLocalApps, listSkills: listLocalSkills, listSubagents: listLocalSubagents },
+    invocation.args,
+  );
+  process.stdout.write(outcome.stdout);
+  process.stderr.write(outcome.stderr);
+  await telemetry.shutdown();
+  process.exit(outcome.exitCode);
+}
 
 telemetry.trackEvent(CLI_EVENTS.SESSION_STARTED);
 

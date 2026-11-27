@@ -159,11 +159,12 @@ const modelCatalog: IModelCatalog = {
   getCatalog: async () => ({}) as Awaited<ReturnType<IModelCatalog['getCatalog']>>,
 };
 
+const PLAIN_PREFIX = 'plain:';
 const vault: ISecretVault = {
-  set: async () => undefined,
-  get: async () => null,
-  delete: async () => undefined,
-} as unknown as ISecretVault;
+  protect: async (value) => `${PLAIN_PREFIX}${value}`,
+  reveal: async (value) => value.slice(PLAIN_PREFIX.length),
+  isProtected: (value) => value.startsWith(PLAIN_PREFIX),
+};
 
 const attachedDatasources: AppServices['attachedDatasources'] = {
   list: () => [],
