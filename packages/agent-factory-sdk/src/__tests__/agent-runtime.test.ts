@@ -516,6 +516,71 @@ describe('resultShapeFor', () => {
   });
 });
 
+describe('server runQuery enforces the visibility level', () => {
+  const sensitiveEmail = turnContext({
+    visibility: { level: 'B', maxGroups: 2 },
+    classifications: [
+      { datasourceId: 'ds-1', table: 'Users', column: 'EMAIL', sensitive: true, reason: 'masking' },
+    ],
+  });
+
+  function serverRuntimeOver(sql: string, compute: AgentCompute) {
+    const recording = recordingModel([{ toolName: 'runQuery', input: { sql } }]);
+    const runtime = createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: compute,
+      llm: llmOf(recording.model),
+      logger: silentLogger,
+    });
+    return { recording, runtime };
+  }
+
+  test('a group key on a sensitive column never reaches compute', async () => {
+    let computeCalls = 0;
+    const { recording, runtime } = serverRuntimeOver(
+      'SELECT u.email, COUNT(*) FROM users u GROUP BY u.email',
+      {
+        runSql: async () => {
+          computeCalls++;
+          return { shape: 'groups', groups: [{ email: ROW_SECRET }] };
+        },
+        describeSql: async () => ({ columns: [] }),
+        present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
+      },
+    );
+    await collect(runtime.runTurn(sensitiveEmail, [userMessage('by email')]));
+    expect(computeCalls).toBe(0);
+    expect(JSON.stringify(recording.prompts)).toContain('sensitive');
+    expect(JSON.stringify(recording.prompts)).not.toContain(ROW_SECRET);
+  });
+
+  test('more groups than maxGroups from compute are refused', async () => {
+    const { recording, runtime } = serverRuntimeOver('SELECT country, COUNT(*) FROM users GROUP BY country', {
+      runSql: async () => ({
+        shape: 'groups',
+        groups: [{ country: 'FR' }, { country: 'DE' }, { country: ROW_SECRET }],
+      }),
+      describeSql: async () => ({ columns: [] }),
+      present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
+    });
+    await collect(runtime.runTurn(sensitiveEmail, [userMessage('by country')]));
+    expect(JSON.stringify(recording.prompts)).not.toContain(ROW_SECRET);
+  });
+
+  test('a compute error loses its quoted literals before reaching the model', async () => {
+    const { recording, runtime } = serverRuntimeOver('SELECT COUNT(*) FROM users', {
+      runSql: async () => {
+        throw new Error(`Could not convert string '${ROW_SECRET}' to INT32`);
+      },
+      describeSql: async () => ({ columns: [] }),
+      present: async () => ({ kind: 'execution', executionId: 'e', rowCount: 0, columns: [] }),
+    });
+    await collect(runtime.runTurn(turnContext(), [userMessage('count')]));
+    expect(JSON.stringify(recording.prompts)).toContain('Could not convert string');
+    expect(JSON.stringify(recording.prompts)).not.toContain(ROW_SECRET);
+  });
+});
+
 describe('createAgentRuntime — cli profile', () => {
   const localCompute: Compute = {
     runSql: async () => ({ columns: ['n'], rows: [{ n: 1 }], rowCount: 1, durationMs: 0 }),

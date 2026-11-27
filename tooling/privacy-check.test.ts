@@ -160,16 +160,46 @@ describe('privacy-check static invariants', () => {
   });
 
   describe('server tool profile', () => {
-    test('flags a runQuery that reaches AgentCompute without the aggregate validator', () => {
+    test('flags a runQuery that reaches AgentCompute without the shape validator', () => {
       const findings = collectFindings(
         tamper(PATHS.serverTools, (src) =>
           src.replace(
-            /const check = validateAggregateOnly\(sql\);\s*if \(!check\.ok\) throw new Error\(check\.reason\);/,
+            /const check = validateAgentQuery\(sql, shape\);\s*if \(!check\.ok\) throw new AgentQueryRejectedError\(check\);/,
             '',
           ),
         ),
       );
       expect(rules(findings)).toContain('server.runQuery.validate-first');
+    });
+
+    test('accepts the level-A aggregate validator on the server path', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace('validateAgentQuery(sql, shape)', 'validateAggregateOnly(sql)'),
+        ),
+      );
+      expect(rules(findings)).not.toContain('server.runQuery.validate-first');
+    });
+
+    test('flags a runQuery that returns the answer without checking its size', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace(
+            /const verdict = validateAgentAnswer\(answer, shape\);\s*if \(!verdict\.ok\) throw new AgentQueryRejectedError\(verdict\);/,
+            '',
+          ),
+        ),
+      );
+      expect(rules(findings)).toContain('server.runQuery.answer-checked');
+    });
+
+    test('flags a domain toPresentOutput that carries rows', () => {
+      const findings = collectFindings(
+        tamper(PATHS.modelVisibility, (src) =>
+          src.replace('rowCount: reference.rowCount }', 'rowCount: reference.rowCount, rows: [] }'),
+        ),
+      );
+      expect(rules(findings)).toContain('domain.present.row-count-only');
     });
 
     test('flags a present without a model output mapping', () => {
@@ -183,8 +213,20 @@ describe('privacy-check static invariants', () => {
       const findings = collectFindings(
         tamper(PATHS.serverTools, (src) =>
           src.replace(
-            'rowCount: output.rowCount }',
-            "rowCount: output.rowCount, rows: 'rows' in output ? output.rows : [] }",
+            'return toPresentOutput(output);',
+            "return { ok: true, rowCount: output.rowCount, rows: 'rows' in output ? output.rows : [] };",
+          ),
+        ),
+      );
+      expect(rules(findings)).toContain('server.present.row-count-only');
+    });
+
+    test('flags an extra row-carrying return next to toPresentOutput', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace(
+            "if ('ok' in output) return output;",
+            "if ('ok' in output) return output;\n  if (output.kind === 'local') return { ok: true, rows: output.rows };",
           ),
         ),
       );

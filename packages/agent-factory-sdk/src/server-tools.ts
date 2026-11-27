@@ -1,15 +1,20 @@
 import {
   type AgentCompute,
+  AgentQueryRejectedError,
   type AgentResultShape,
-  type AggregateAnswer,
   type Logger,
-  MAX_GROUPS_LIMIT,
   type ModelVisibleOutput,
   type OntologyProvider,
   type ResultReference,
   type SchemaRetriever,
   type TurnContext,
-  validateAggregateOnly,
+  toAgentResultShape,
+  toDescribeOutput,
+  toModelError,
+  toModelOutput,
+  toPresentOutput,
+  validateAgentAnswer,
+  validateAgentQuery,
 } from '@qwery/domain';
 import { type JSONValue, type ToolSet, tool } from 'ai';
 import { z } from 'zod';
@@ -49,37 +54,23 @@ export type PresentOutput = (ResultReference & { template?: string }) | { ok: fa
 type Failure = { ok: false; error: string };
 
 function failure(err: unknown): Failure {
-  return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  const output = toModelError(err);
+  return output.ok ? { ok: false, error: 'Unknown error' } : output;
 }
 
 export function resultShapeFor(ctx: TurnContext): AgentResultShape {
-  if (ctx.visibility.level === 'A') return { shape: 'aggregate' };
-  const maxGroups = Math.min(Math.max(1, Math.trunc(ctx.visibility.maxGroups)), MAX_GROUPS_LIMIT);
   const attached = new Set(ctx.datasourceIds);
-  const sensitiveColumns = [
-    ...new Set(
-      ctx.classifications
-        .filter((c) => c.sensitive && attached.has(c.datasourceId))
-        .map((c) => `${c.table}.${c.column}`),
-    ),
-  ];
-  return { shape: 'groups', maxGroups, sensitiveColumns };
-}
-
-export function modelOutputForAnswer(shape: AgentResultShape, answer: AggregateAnswer): ModelVisibleOutput {
-  if (answer.shape === 'aggregate') return { ok: true, row: answer.row };
-  if (shape.shape !== 'groups') {
-    throw new Error('runQuery: grouped results are not allowed at this visibility level. Use present.');
-  }
-  if (answer.groups.length > shape.maxGroups) {
-    throw new Error(`runQuery: more than ${shape.maxGroups} groups. Aggregate further or use present.`);
-  }
-  return { ok: true, groups: answer.groups };
+  const shape = toAgentResultShape(
+    ctx.visibility,
+    ctx.classifications.filter((classification) => attached.has(classification.datasourceId)),
+  );
+  if (shape.shape === 'aggregate') return shape;
+  return { ...shape, sensitiveColumns: [...new Set(shape.sensitiveColumns)] };
 }
 
 export function modelOutputForPresent(output: PresentOutput): ModelVisibleOutput {
   if ('ok' in output) return output;
-  return { ok: true, rowCount: output.rowCount };
+  return toPresentOutput(output);
 }
 
 export function buildServerTools({ ctx, agentCompute, catalog, logger }: ServerToolsOptions): ToolSet {
@@ -118,12 +109,12 @@ export function buildServerTools({ ctx, agentCompute, catalog, logger }: ServerT
       inputSchema: z.object({ sql: z.string().describe('Aggregate SQL.') }),
       execute: async ({ sql }): Promise<ModelVisibleOutput> => {
         try {
-          if (shape.shape === 'aggregate') {
-            const check = validateAggregateOnly(sql);
-            if (!check.ok) throw new Error(check.reason);
-          }
+          const check = validateAgentQuery(sql, shape);
+          if (!check.ok) throw new AgentQueryRejectedError(check);
           const answer = await agentCompute.runSql(ctx, sql, shape);
-          return modelOutputForAnswer(shape, answer);
+          const verdict = validateAgentAnswer(answer, shape);
+          if (!verdict.ok) throw new AgentQueryRejectedError(verdict);
+          return toModelOutput(answer);
         } catch (err) {
           return failure(err);
         }
@@ -137,7 +128,7 @@ export function buildServerTools({ ctx, agentCompute, catalog, logger }: ServerT
       execute: async ({ sql }): Promise<ModelVisibleOutput> => {
         try {
           const schema = await agentCompute.describeSql(ctx, sql);
-          return { ok: true, columns: schema.columns };
+          return toDescribeOutput(schema);
         } catch (err) {
           return failure(err);
         }

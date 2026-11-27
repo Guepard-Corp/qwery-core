@@ -37,6 +37,7 @@ export const PATHS = {
   serverTools: 'packages/agent-factory-sdk/src/server-tools.ts',
   computeDuckdb: 'packages/adapters/compute-duckdb/src/index.ts',
   agentComputeDuckdb: 'packages/adapters/compute-duckdb/src/agent-compute.ts',
+  modelVisibility: 'packages/domain/src/model-visibility.ts',
   telemetryActions: 'apps/cli/src/infra/telemetry-actions.ts',
   dbAudit: 'packages/agent-factory-sdk/src/tools/db-audit.ts',
   pgNative: 'packages/agent-factory-sdk/src/tools/pg-native.ts',
@@ -168,6 +169,7 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
 
   // --- Static check 7: the server tool profile (RFC 021) keeps the same boundary over AgentCompute.
   collectServerToolFindings(load(PATHS.serverTools), findings);
+  collectPresentOutputFindings(load(PATHS.modelVisibility), findings);
 
   return findings;
 }
@@ -178,12 +180,25 @@ function toolBlock(source: string, name: string): string | undefined {
 
 function collectServerToolFindings(serverTools: string, findings: Finding[]): void {
   const runQuery = toolBlock(serverTools, 'runQuery');
-  const validatorAt = runQuery?.search(/validateAggregateOnly\s*\(\s*sql\s*\)/) ?? -1;
+  const validatorAt =
+    runQuery?.search(
+      /validateAggregateOnly\s*\(\s*sql\s*\)|validateAgentQuery\s*\(\s*sql\s*,\s*shape\s*\)/,
+    ) ?? -1;
   const computeAt = runQuery?.search(/agentCompute\.runSql\s*\(/) ?? -1;
   if (validatorAt < 0 || computeAt < 0 || validatorAt > computeAt) {
     findings.push({
       rule: 'server.runQuery.validate-first',
-      message: 'server `runQuery` must call validateAggregateOnly(sql) before agentCompute.runSql.',
+      message:
+        'server `runQuery` must call validateAgentQuery(sql, shape) or validateAggregateOnly(sql) before agentCompute.runSql.',
+    });
+  }
+  const answerCheckAt = runQuery?.search(/validateAgentAnswer\s*\(\s*answer\s*,\s*shape\s*\)/) ?? -1;
+  const modelOutputAt = runQuery?.search(/return\s+toModelOutput\s*\(\s*answer\s*\)/) ?? -1;
+  if (answerCheckAt < computeAt || modelOutputAt < answerCheckAt) {
+    findings.push({
+      rule: 'server.runQuery.answer-checked',
+      message:
+        'server `runQuery` must check validateAgentAnswer(answer, shape) after agentCompute.runSql and return toModelOutput(answer).',
     });
   }
 
@@ -196,10 +211,12 @@ function collectServerToolFindings(serverTools: string, findings: Finding[]): vo
   }
   const mapper = serverTools.match(/function modelOutputForPresent\([\s\S]*?\n\}/)?.[0] ?? '';
   const successReturns = [...mapper.matchAll(/return\s*\{([^}]*)\}/g)].map((m) => (m[1] ?? '').trim());
-  if (
-    successReturns.length !== 1 ||
-    !/^ok:\s*true,\s*rowCount:\s*output\.rowCount$/.test(successReturns[0] ?? '')
-  ) {
+  const returnsPresentOutput = /^\s*return\s+toPresentOutput\(\s*output\s*\);?\s*$/m.test(mapper);
+  const onlyRowCountLiterals = successReturns.every((body) =>
+    /^ok:\s*true,\s*rowCount:\s*output\.rowCount$/.test(body),
+  );
+  const successPaths = successReturns.length + (returnsPresentOutput ? 1 : 0);
+  if (successPaths !== 1 || !onlyRowCountLiterals) {
     findings.push({
       rule: 'server.present.row-count-only',
       message: 'modelOutputForPresent must return only { ok: true, rowCount: output.rowCount } on success.',
@@ -213,6 +230,17 @@ function collectServerToolFindings(serverTools: string, findings: Finding[]): vo
     findings.push({
       rule: 'server.no-host-tools',
       message: 'server-tools.ts must not expose or import host tools (bash/read/write/edit).',
+    });
+  }
+}
+
+function collectPresentOutputFindings(modelVisibility: string, findings: Finding[]): void {
+  const body = modelVisibility.match(/export function toPresentOutput\([\s\S]*?\n\}/)?.[0] ?? '';
+  const returns = [...body.matchAll(/return\s*\{([^}]*)\}/g)].map((m) => (m[1] ?? '').trim());
+  if (returns.length !== 1 || !/^ok:\s*true,\s*rowCount:\s*reference\.rowCount$/.test(returns[0] ?? '')) {
+    findings.push({
+      rule: 'domain.present.row-count-only',
+      message: 'toPresentOutput must return only { ok: true, rowCount: reference.rowCount }.',
     });
   }
 }
