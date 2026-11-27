@@ -1,9 +1,9 @@
 import { promises as fs } from 'node:fs';
-import { homedir } from 'node:os';
 import path from 'node:path';
+import { qweryHome } from './qwery-home';
 
 const WORKSPACE_AGENTS = path.join(process.cwd(), '.qwery', 'agents');
-const USER_AGENTS = path.join(homedir(), '.qwery', 'agents');
+const USER_AGENTS = path.join(qweryHome(), 'agents');
 const MAX_NAME_LENGTH = 64;
 const MAX_DESCRIPTION_LENGTH = 1024;
 const MAX_SUBAGENTS = 30;
