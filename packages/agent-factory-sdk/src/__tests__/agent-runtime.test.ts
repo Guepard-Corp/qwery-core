@@ -365,6 +365,30 @@ describe('createAgentRuntime — server profile', () => {
     expect(parts.at(-1)?.type).toBe('finish');
   });
 
+  test('a step-limit finalization keeps one start chunk carrying the host message id', async () => {
+    const recording = recordingModel(
+      [
+        { toolName: 'describeQuery', input: { sql: 'SELECT 1' } },
+        { toolName: 'describeQuery', input: { sql: 'SELECT 2' } },
+      ],
+      'final answer',
+    );
+    const { compute } = stubAgentCompute('a');
+    const runtime = createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: compute,
+      llm: llmOf(recording.model),
+      logger: silentLogger,
+      maxSteps: 2,
+    });
+    const parts = await collect(
+      runtime.runTurn(turnContext({ messageId: 'msg-host-1' }), [userMessage('hi')]),
+    );
+    expect(parts.filter((part) => part.type === 'start')).toEqual([
+      { type: 'start', messageId: 'msg-host-1' },
+    ]);
+  });
+
   test('no finalization pass when the turn ends before maxSteps', async () => {
     const recording = recordingModel([{ toolName: 'describeQuery', input: { sql: 'SELECT 1' } }]);
     const { compute } = stubAgentCompute('a');
@@ -457,6 +481,45 @@ describe('buildServerSystemPrompt', () => {
     expect(buildServerSystemPrompt({ visibility: { level: 'B', maxGroups: 42 } })).toContain(
       'at most 42 groups',
     );
+  });
+});
+
+describe('runTurn names the answer it streams', () => {
+  function serverRuntime(answer: string) {
+    const recording = recordingModel([], answer);
+    return createAgentRuntime({
+      toolProfile: 'server',
+      agentCompute: stubAgentCompute('a').compute,
+      llm: llmOf(recording.model),
+      logger: silentLogger,
+    });
+  }
+
+  test('the first chunk starts the host message id', async () => {
+    const parts = await collect(
+      serverRuntime('hello').runTurn(turnContext({ messageId: 'msg-42' }), [userMessage('hi')]),
+    );
+    expect(parts[0]).toEqual({ type: 'start', messageId: 'msg-42' });
+  });
+
+  test('without a host id the start chunk still carries a generated id', async () => {
+    const parts = await collect(serverRuntime('hello').runTurn(turnContext(), [userMessage('hi')]));
+    const start = parts.find((part) => part.type === 'start') as { messageId?: string } | undefined;
+    expect(typeof start?.messageId).toBe('string');
+    expect(start?.messageId?.length).toBeGreaterThan(0);
+  });
+
+  test('each turn without a host id gets its own id', async () => {
+    const runtime = serverRuntime('hello');
+    const idOf = async () =>
+      (
+        (await collect(runtime.runTurn(turnContext(), [userMessage('hi')]))).find(
+          (part) => part.type === 'start',
+        ) as {
+          messageId?: string;
+        }
+      )?.messageId;
+    expect(await idOf()).not.toBe(await idOf());
   });
 });
 

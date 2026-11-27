@@ -2,6 +2,7 @@ import type { AgentCompute, Compute, LLMProvider, Logger, TurnContext } from '@q
 import {
   convertToModelMessages,
   createUIMessageStream,
+  generateId,
   type LanguageModel,
   type ModelMessage,
   stepCountIs,
@@ -141,7 +142,13 @@ function streamTurn(input: TurnStreamInput): ReadableStream<UIMessageChunk> {
         maxRetries: input.maxRetries,
         abortSignal: ctx.signal,
       });
-      writer.merge(result.toUIMessageStream({ onError, sendFinish: false }));
+      writer.merge(
+        result.toUIMessageStream({
+          onError,
+          sendFinish: false,
+          generateMessageId: () => ctx.messageId ?? generateId(),
+        }),
+      );
 
       const steps = await result.steps;
       const lastStep = steps.at(-1);

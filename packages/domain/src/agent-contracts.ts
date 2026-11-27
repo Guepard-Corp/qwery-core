@@ -31,6 +31,7 @@ export interface ColumnClassification {
 
 export interface TurnContext {
   conversationId: string;
+  messageId?: string;
   organizationId?: string;
   projectId?: string;
   userId?: string;
