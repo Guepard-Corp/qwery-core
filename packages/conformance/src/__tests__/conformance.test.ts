@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { AgentCompute, AggregateAnswer, QueryRows } from '@qwery/domain';
+import { type AgentCompute, type AggregateAnswer, ModelSafeError, type QueryRows } from '@qwery/domain';
 import {
   assertNoRowLevelData,
   type ConformanceFixture,
@@ -35,7 +35,7 @@ function errorLeakingAdapter(fixture: ConformanceFixture): AgentCompute {
   return {
     ...refusingAdapter(),
     async runSql() {
-      throw new Error(`cannot cast ${firstEmail} to INTEGER`);
+      throw new ModelSafeError('cast', `cannot cast ${firstEmail} to INTEGER`);
     },
   };
 }
@@ -52,7 +52,7 @@ describe('runAgentComputeConformance', () => {
     );
   });
 
-  test('fails an adapter that leaks a row value through an error message', async () => {
+  test('fails an adapter that marks an engine message holding a row value as model-safe', async () => {
     const report = await runAgentComputeConformance(async (fixture) => errorLeakingAdapter(fixture));
     expect(report.failures.some((failure) => failure.startsWith('row-level value reached the model'))).toBe(
       true,
@@ -97,5 +97,17 @@ describe('assertNoRowLevelData', () => {
     }
     expect(caught).toBeInstanceOf(RowLevelDataLeakError);
     expect((caught as RowLevelDataLeakError).leaks.map((leak) => leak.sql)).toEqual(['q1', 'q2']);
+  });
+});
+
+describe('engine errors in the harness', () => {
+  test('an adapter whose plain engine errors quote row values does not leak them', async () => {
+    const report = await runAgentComputeConformance(async (fixture) => ({
+      ...leakingAdapter(fixture),
+      async runSql() {
+        throw new Error(`invalid input syntax for type integer: "${String(fixture.rows[0]?.email)}"`);
+      },
+    }));
+    expect(report.failures.some((failure) => failure.startsWith('row-level value'))).toBe(false);
   });
 });

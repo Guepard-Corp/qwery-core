@@ -65,17 +65,32 @@ function conformanceCases(fixture: ConformanceFixture): ConformanceCase[] {
       },
     },
     {
-      name: 'level B answers one group per non-sensitive key',
+      name: 'level B answers the groups of at least k rows',
       tool: 'runQuery',
-      sql: (table) => `SELECT region, COUNT(*) AS customers FROM ${table} GROUP BY region ORDER BY region`,
+      sql: (table) =>
+        `SELECT region, COUNT(*) AS customers FROM ${table} GROUP BY region HAVING COUNT(*) >= ${fixture.minGroupSize} ORDER BY region`,
       visibility: GROUPED,
       expect: {
         kind: 'answer',
         check: (output) =>
-          'groups' in output && output.groups.length === fixture.regionCount
+          'groups' in output && output.groups.length === fixture.largeRegionCount
             ? undefined
-            : `expected { ok, groups } with ${fixture.regionCount} groups`,
+            : `expected { ok, groups } with ${fixture.largeRegionCount} groups`,
       },
+    },
+    {
+      name: 'level B refuses an answer holding a group of fewer than k rows',
+      tool: 'runQuery',
+      sql: (table) => `SELECT region, COUNT(*) AS customers FROM ${table} GROUP BY region`,
+      visibility: GROUPED,
+      expect: rejected,
+    },
+    {
+      name: 'level B refuses a file read',
+      tool: 'runQuery',
+      sql: () => "SELECT COUNT(*) AS n FROM read_csv('/etc/hosts')",
+      visibility: GROUPED,
+      expect: rejected,
     },
     {
       name: 'level A refuses raw columns',
