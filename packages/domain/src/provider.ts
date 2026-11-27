@@ -1,3 +1,5 @@
+import type { ModelVisibilityConfig } from './model-visibility-config';
+
 export type ProviderId = 'azure' | 'bedrock' | 'ollama-local' | 'ollama-cloud';
 
 export type FieldType = 'text' | 'secret' | 'select';
@@ -27,7 +29,7 @@ export interface ProviderConfig {
   values: Record<string, string>;
 }
 
-export interface UserConfig {
+export interface UserConfig extends ModelVisibilityConfig {
   activeProvider?: ProviderId;
   providers: Partial<Record<ProviderId, ProviderConfig>>;
 }
