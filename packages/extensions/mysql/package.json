@@ -23,6 +23,11 @@
       "bun": "./src/schema.ts",
       "types": "./dist/schema.d.ts",
       "import": "./dist/schema.js"
+    },
+    "./metadata": {
+      "bun": "./src/metadata.ts",
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.js"
     }
   },
   "files": ["dist", "!dist/**/*.map"],
@@ -38,5 +43,21 @@
     "@qwery/extension-sdk": "workspace:*",
     "mysql2": "^3.15.3",
     "zod": "^4.4.3"
+  },
+  "contributes": {
+    "drivers": [
+      {
+        "id": "mysql.default",
+        "runtime": "node",
+        "entry": "./src/driver.ts",
+        "distribution": "on-demand"
+      }
+    ],
+    "datasources": [
+      {
+        "id": "mysql",
+        "drivers": ["mysql.default"]
+      }
+    ]
   }
 }

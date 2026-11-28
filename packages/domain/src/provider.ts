@@ -29,9 +29,20 @@ export interface ProviderConfig {
   values: Record<string, string>;
 }
 
+export interface ExtensionTrustedKeyConfig {
+  keyId: string;
+  publicKey: string;
+}
+
+export interface ExtensionsConfig {
+  repository?: string;
+  trustedKeys?: ExtensionTrustedKeyConfig[];
+}
+
 export interface UserConfig extends ModelVisibilityConfig {
   activeProvider?: ProviderId;
   providers: Partial<Record<ProviderId, ProviderConfig>>;
+  extensions?: ExtensionsConfig;
 }
 
 async function fetchOllamaModels(baseURL: string): Promise<string[]> {

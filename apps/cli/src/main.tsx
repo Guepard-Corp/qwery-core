@@ -8,24 +8,25 @@ import { Project as ProjectUseCases } from '@qwery/application';
 import { createTelemetry } from '@qwery/telemetry';
 import { CLI_EVENTS } from '@qwery/telemetry/events';
 import { render } from 'ink';
-// Side-effect imports — each registers its driver + extension metadata via the SDK.
 import '@qwery/extension-csv-local';
 import '@qwery/extension-xlsx-local';
 import '@qwery/extension-parquet';
-import '@qwery/extension-postgresql';
+import '@qwery/extension-postgresql/metadata';
 import '@qwery/extension-csv-online';
 import '@qwery/extension-json-online';
 import '@qwery/extension-gsheet-csv';
 import '@qwery/extension-s3';
 import '@qwery/extension-duckdb';
-import '@qwery/extension-mysql';
-import '@qwery/extension-clickhouse-node';
+import '@qwery/extension-mysql/metadata';
+import '@qwery/extension-clickhouse-node/metadata';
 import { App } from './app';
+import { runExtensionsCommand } from './extensions/extensions-command';
 import { parseCliInvocation } from './headless/headless-args';
 import { EXIT_USER_ERROR, runHeadless } from './headless/run-headless';
 import { readAgentLimits } from './infra/agent-limits';
 import { createFileConfigStore } from './infra/config';
 import { createAttachedDatasourcesRegistry } from './infra/datasources';
+import { createDriverResolver, createExtensionInstaller } from './infra/extension-drivers';
 import { listLocalApps } from './infra/local-apps';
 import { createFileLogger } from './infra/logger';
 import { qweryDatabasePath } from './infra/qwery-home';
@@ -50,6 +51,14 @@ if (invocation.mode === 'invalid') {
 }
 
 const configStore = createFileConfigStore();
+if (invocation.mode === 'extensions') {
+  const outcome = await runExtensionsCommand(invocation.action, () =>
+    createExtensionInstaller(configStore.read()),
+  );
+  process.stdout.write(outcome.stdout);
+  process.stderr.write(outcome.stderr);
+  process.exit(outcome.exitCode);
+}
 const logger = createFileLogger();
 // Single telemetry entry point: one facade fanning out to every enabled backend
 // (PostHog/OTel/Sentry). No-op unless configured via env; honours
@@ -67,6 +76,7 @@ const attachedDatasources = createAttachedDatasourcesRegistry({
   datasourceRepo: persistence.datasourceRepo,
   logger,
   telemetry,
+  drivers: createDriverResolver({ installer: () => createExtensionInstaller(configStore.read()) }),
 });
 // Resolve (or lazily create) the project for the current working directory.
 // `realpathSync` canonicalizes the path so symlinked cwds map to one project.

@@ -183,6 +183,13 @@
         "zod": "^4.4.3",
       },
     },
+    "packages/extension-repository": {
+      "name": "@qwery/extension-repository",
+      "version": "0.0.1",
+      "dependencies": {
+        "zod": "^4.4.3",
+      },
+    },
     "packages/extension-sdk": {
       "name": "@qwery/extension-sdk",
       "version": "0.0.1",
@@ -663,6 +670,8 @@
     "@qwery/extension-parquet": ["@qwery/extension-parquet@workspace:packages/extensions/parquet"],
 
     "@qwery/extension-postgresql": ["@qwery/extension-postgresql@workspace:packages/extensions/postgresql"],
+
+    "@qwery/extension-repository": ["@qwery/extension-repository@workspace:packages/extension-repository"],
 
     "@qwery/extension-s3": ["@qwery/extension-s3@workspace:packages/extensions/s3"],
 

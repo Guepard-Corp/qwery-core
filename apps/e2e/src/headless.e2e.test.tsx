@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Datasource as DatasourceUseCases } from '@qwery/application';
 import { createAttachedDatasourcesRegistry } from '@qwery/cli/datasources';
+import { createDriverResolver } from '@qwery/cli/extension-drivers';
 import { EXIT_OK, runHeadless } from '@qwery/cli/headless';
 import '@qwery/extension-csv-local';
 import type { UserConfig } from '@qwery/domain';
@@ -34,6 +35,11 @@ async function servicesWithCustomers(
     datasourceRepo: base.datasourceRepo,
     logger: base.logger,
     telemetry: base.telemetry,
+    drivers: createDriverResolver({
+      installer: () => {
+        throw new Error('the headless e2e never downloads a driver');
+      },
+    }),
   });
   await DatasourceUseCases.createDatasource(
     { datasourceRepo: base.datasourceRepo },

@@ -23,6 +23,11 @@
       "bun": "./src/schema.ts",
       "types": "./dist/schema.d.ts",
       "import": "./dist/schema.js"
+    },
+    "./metadata": {
+      "bun": "./src/metadata.ts",
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.js"
     }
   },
   "files": ["dist", "!dist/**/*.map"],
@@ -38,5 +43,21 @@
     "@qwery/domain": "workspace:*",
     "@qwery/extension-sdk": "workspace:*",
     "zod": "^4.4.3"
+  },
+  "contributes": {
+    "drivers": [
+      {
+        "id": "clickhouse-node.default",
+        "runtime": "node",
+        "entry": "./src/driver.ts",
+        "distribution": "on-demand"
+      }
+    ],
+    "datasources": [
+      {
+        "id": "clickhouse-node",
+        "drivers": ["clickhouse-node.default"]
+      }
+    ]
   }
 }

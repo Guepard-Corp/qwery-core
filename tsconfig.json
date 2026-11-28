@@ -7,6 +7,7 @@
     { "path": "packages/conformance" },
     { "path": "packages/agent-factory-sdk" },
     { "path": "packages/extension-sdk" },
+    { "path": "packages/extension-repository" },
     { "path": "packages/adapters/branching-gfs" },
     { "path": "packages/adapters/compute-duckdb" },
     { "path": "packages/adapters/llm-aisdk" },

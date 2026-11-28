@@ -22,3 +22,6 @@ apps/e2e/artifacts/
 
 # Local GFS repositories (versioned DB sandbox, provisioned per directory)
 .gfs/
+
+.keys/
+dist-extensions/

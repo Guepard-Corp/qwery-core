@@ -9,6 +9,7 @@
   "exports": {
     "./app": "./src/app.tsx",
     "./datasources": "./src/infra/datasources.ts",
+    "./extension-drivers": "./src/infra/extension-drivers.ts",
     "./headless": "./src/headless/run-headless.ts",
     "./services": "./src/services.tsx"
   },
@@ -27,6 +28,7 @@
     "@qwery/adapter-semantic-inprocess": "workspace:*",
     "@qwery/domain": "workspace:*",
     "@qwery/extension-sdk": "workspace:*",
+    "@qwery/extension-repository": "workspace:*",
     "@qwery/telemetry": "workspace:*",
     "@qwery/extension-csv-local": "workspace:*",
     "@qwery/extension-xlsx-local": "workspace:*",

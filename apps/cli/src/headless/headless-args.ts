@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { type ExtensionsAction, parseExtensionsArgs } from '../extensions/extensions-command';
 
 export interface HeadlessArgs {
   prompt: string;
@@ -9,6 +10,7 @@ export interface HeadlessArgs {
 export type CliInvocation =
   | { mode: 'tui' }
   | { mode: 'headless'; args: HeadlessArgs }
+  | { mode: 'extensions'; action: ExtensionsAction }
   | { mode: 'invalid'; message: string };
 
 export const HEADLESS_USAGE = 'usage: qwery -p "<prompt>" [--datasource <name|id>]... [--json]';
@@ -18,6 +20,12 @@ function asksForHeadless(argv: readonly string[]): boolean {
 }
 
 export function parseCliInvocation(argv: readonly string[]): CliInvocation {
+  if (argv[0] === 'extensions') {
+    const parsed = parseExtensionsArgs(argv.slice(1));
+    return 'invalid' in parsed
+      ? { mode: 'invalid', message: parsed.invalid }
+      : { mode: 'extensions', action: parsed };
+  }
   if (!asksForHeadless(argv)) return { mode: 'tui' };
   try {
     const { values } = parseArgs({
