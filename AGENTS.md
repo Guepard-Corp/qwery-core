@@ -13,10 +13,16 @@ Architecture diagrams live in `memory/diagrams/`.
 
 These hold **before** anything else. Breaking them blocks a PR.
 
-1. **Privacy boundary (ADR #28).** The LLM **never** receives row-level data from any datasource.
-   - `runQuery` accepts aggregate-only SQL, single-row scalar output, validated locally.
+1. **Privacy boundary (ADR #28, #38–#44).** The LLM **never** receives row-level data from any datasource.
+   - `runQuery` output depends on the turn's visibility level, validated before execution (`validateAgentQuery`) and on the answer (`validateAgentAnswer`):
+     - level A (strict, default): one row of aggregates;
+     - level B (grouped): grouped aggregates only, at most `maxGroups` rows, group keys on non-sensitive columns, a `COUNT(*) AS <name>` projection, and every group at least `minGroupSize` rows.
+   - At every level a sensitive column may only be counted, whole-row references are refused, sensitive columns may not be read through `WITH`, subqueries or table functions, and file or network functions are refused.
+   - Sensitive columns are the union of the host's classifications and the built-in detector over the catalog; never drop the detector.
    - `schema` and `describeQuery` return only column metadata.
-   - `present` renders results **locally** via Mustache + helpers — only `{ ok, rowCount }` goes upstream.
+   - `present` sends rows to the user only — just `{ ok, rowCount }` goes upstream.
+   - Errors reach the model as `[code] sentence`; never pass an engine's own message to the model (wrap your own messages in `ModelSafeError`).
+   - Every `AgentCompute` adapter passes `runAgentComputeConformance` from `@qwery/conformance`.
    - The privacy invariant test (`tooling/privacy-check.ts`) is enforced in pre-push and CI.
 2. **Tool minimalism (ADR-locked).** Do not add a tool to the core agent unless it materially improves LLM reasoning. "Convenience" is not a justification.
 3. **Hexagonal architecture (ADR #12).** `domain/` and `application/` never import from `adapters/` or `extensions/`. Enforced by `dependency-cruiser`.

@@ -1,16 +1,63 @@
 {
   "name": "@qwery/extension-clickhouse-node",
   "version": "0.0.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Guepard-Corp/qwery-core.git",
+    "directory": "packages/extensions/clickhouse-node"
+  },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./driver": "./src/driver.ts",
-    "./schema": "./src/schema.ts"
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./driver": {
+      "bun": "./src/driver.ts",
+      "types": "./dist/driver.d.ts",
+      "import": "./dist/driver.js"
+    },
+    "./schema": {
+      "bun": "./src/schema.ts",
+      "types": "./dist/schema.d.ts",
+      "import": "./dist/schema.js"
+    },
+    "./metadata": {
+      "bun": "./src/metadata.ts",
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.js"
+    }
+  },
+  "files": ["dist", "!dist/**/*.map"],
+  "scripts": {
+    "build": "bun ../../../tooling/build-package.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "dependencies": {
     "@clickhouse/client": "^0.2.10",
     "@qwery/domain": "workspace:*",
     "@qwery/extension-sdk": "workspace:*",
     "zod": "^4.4.3"
+  },
+  "contributes": {
+    "drivers": [
+      {
+        "id": "clickhouse-node.default",
+        "runtime": "node",
+        "entry": "./src/driver.ts",
+        "distribution": "on-demand"
+      }
+    ],
+    "datasources": [
+      {
+        "id": "clickhouse-node",
+        "drivers": ["clickhouse-node.default"]
+      }
+    ]
   }
 }

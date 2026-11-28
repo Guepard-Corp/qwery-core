@@ -39,6 +39,29 @@ It pairs two agents (a **DataAgent** for analysis and a **CodingAgent** for buil
 
 Row-level data never leaves your machine and is never sent to the LLM. Queries run in a local query engine; the model only ever sees schemas, aggregate scalars, and locally-rendered output. Destructive operations are protected by [GFS](https://github.com/Guepard-Corp/gfs) ("git for databases"): the agent can branch and snapshot a database before touching it.
 
+#### What the model may see
+
+`~/.qwery/config.json` sets how much the model may see from `runQuery`:
+
+```json
+{
+  "modelVisibility": "grouped",
+  "maxGroups": 20,
+  "minGroupSize": 5,
+  "datasourceVisibility": {
+    "<datasource id>": {
+      "modelVisibility": "strict",
+      "columnTags": [{ "table": "users", "column": "nickname", "sensitive": true }]
+    }
+  }
+}
+```
+
+- `modelVisibility`: `"strict"` (default) returns one row of aggregates; `"grouped"` also returns `GROUP BY` results.
+- `maxGroups` (default 20, 1–100) caps the number of groups; `minGroupSize` (default 5, 2–100) refuses any answer with a smaller group, so a grouped query projects `COUNT(*) AS <name>`.
+- `datasourceVisibility` overrides a datasource; an override can only be stricter. `columnTags` marks columns as sensitive (or not) on top of the built-in detector of personal data (emails, phones, names, addresses, identifiers, cards, IPs, birth dates), which a tag cannot switch off.
+- Sensitive columns may only be counted (`COUNT(email)`), never grouped on, filtered on or returned. Agent queries never read files or the network directly; attach them as datasources.
+
 ## 🌟 Features
 
 - **Natural-language querying**: ask in plain language, get SQL automatically.
@@ -67,6 +90,21 @@ Once in the TUI, press `/models` to connect a provider. No API keys live in envi
 
 > **Try it for free with Ollama:** install [Ollama](https://ollama.com), pull a tool-capable model (e.g. `ollama pull qwen3-coder:30b`), then in `/models` pick **Ollama (local)** and point it at `http://localhost:11434/v1`.
 
+### Headless mode
+
+Run a single turn without the TUI, for scripts and CI:
+
+```bash
+qwery -p "How many orders per region last month?" -d sales
+qwery -p "Average basket size?" --datasource sales --datasource crm --json
+```
+
+- `-p, --prompt "<prompt>"` runs one turn with the same tools, validator and model visibility as the TUI, then prints the answer.
+- `-d, --datasource <name|id>` attaches a configured datasource; repeat it to attach several.
+- `--json` prints `{ "answer", "tools" }`, where each tool entry is `{ name, ok, rowCount?, error? }`; on failure it prints `{ "error" }`.
+- Exit codes: `0` an answer was produced, `1` usage or configuration error, `2` a datasource or the agent failed.
+- `QWERY_HOME` moves the CLI's user state (`config.json`, the local database, keys, user skills and agents) away from `~/.qwery`; the installation and its self-updater stay in `~/.qwery`.
+
 ### Run from source
 
 Prerequisites: [Bun](https://bun.sh) >= 1.3.
@@ -89,7 +127,8 @@ A Bun + Turborepo monorepo with a hexagonal architecture (see [AGENTS.md](AGENTS
 - `evals/`: real-model evaluation suite (NL→SQL correctness, etc.)
 - `packages/domain`: entities, value objects, and ports (no I/O)
 - `packages/application`: use cases orchestrating the domain
-- `packages/agent-factory-sdk`: the agent loop, tools, and compaction
+- `packages/agent-factory-sdk`: the agent loop, tools, and compaction; `createAgentRuntime` with a `cli` and a `server` tool profile
+- `packages/conformance`: the privacy conformance suite every `AgentCompute` adapter runs
 - `packages/adapters/*`: `compute-duckdb`, `llm-aisdk`, `persistence-sqlite`, `model-catalog-http`, `branching-gfs`, `semantic-inprocess`
 - `packages/extension-sdk` + `packages/extensions/*`: datasource extensions
 - `tooling/`: dependency-cruiser, privacy and coverage checks

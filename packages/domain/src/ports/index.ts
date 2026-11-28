@@ -1,4 +1,6 @@
 // Repository ports
+
+export type { AgentCompute } from './agent-compute';
 export * from './agent-repository';
 export * from './artifact-repository';
 export * from './base-repository';

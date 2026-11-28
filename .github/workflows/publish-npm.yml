@@ -1,0 +1,82 @@
+name: Publish npm
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      dry_run:
+        type: boolean
+        default: true
+      from_run_artifacts:
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (vX.Y.Z) whose GitHub Release tarballs are packaged'
+        required: true
+        type: string
+      dry_run:
+        description: 'Run npm publish --dry-run instead of publishing'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  SKIP_INSTALL_SIMPLE_GIT_HOOKS: '1'
+
+jobs:
+  publish:
+    name: Publish to npm${{ inputs.dry_run && ' (dry run)' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - run: bun install --frozen-lockfile
+      - name: Build libraries
+        run: bun run build
+      - name: Stage libraries
+        run: bun scripts/stage-npm-libraries.ts --version "$TAG"
+      - name: Download tarballs from this run
+        if: inputs.from_run_artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: tarball-*
+          merge-multiple: true
+          path: dist-release
+      - name: Download tarballs from the GitHub Release
+        if: ${{ !inputs.from_run_artifacts }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --pattern 'qwery-*.tar.gz' --dir dist-release
+      - name: Stage CLI packages
+        run: bun scripts/stage-npm-cli.ts --version "$TAG" --tarballs dist-release
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          flags=(--access public --provenance)
+          if [[ "$TAG" == *-* ]]; then flags+=(--tag next); fi
+          if [[ "$DRY_RUN" == "true" ]]; then flags+=(--dry-run); fi
+          while read -r dir; do
+            echo "::group::npm publish ${dir}"
+            (cd "dist-npm/${dir}" && npm publish "${flags[@]}")
+            echo "::endgroup::"
+          done < <(cat dist-npm/libraries.txt dist-npm/cli.txt)

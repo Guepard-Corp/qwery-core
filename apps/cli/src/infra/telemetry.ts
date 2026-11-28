@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { qweryHome } from './qwery-home';
 
-const CONFIG_DIR = join(homedir(), '.qwery');
+const CONFIG_DIR = qweryHome();
 const ANON_ID_PATH = join(CONFIG_DIR, 'anonymous-id');
 
 /**

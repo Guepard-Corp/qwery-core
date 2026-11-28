@@ -1,9 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ConfigStore, ProviderConfig, UserConfig } from '@qwery/domain';
+import { qweryHome } from './qwery-home';
 
-const CONFIG_DIR = join(homedir(), '.qwery');
+const CONFIG_DIR = qweryHome();
 const CONFIG_PATH = join(CONFIG_DIR, 'config.json');
 
 const DEFAULT_CONFIG: UserConfig = { providers: {} };

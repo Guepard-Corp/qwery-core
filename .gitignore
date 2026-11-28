@@ -6,6 +6,7 @@ node_modules/
 .DS_Store
 dist/
 dist-release/
+dist-npm/
 
 # Coverage reports (bun test --coverage, lcov-viewer)
 coverage/
@@ -21,3 +22,6 @@ apps/e2e/artifacts/
 
 # Local GFS repositories (versioned DB sandbox, provisioned per directory)
 .gfs/
+
+.keys/
+dist-extensions/

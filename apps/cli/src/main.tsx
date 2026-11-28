@@ -8,28 +8,57 @@ import { Project as ProjectUseCases } from '@qwery/application';
 import { createTelemetry } from '@qwery/telemetry';
 import { CLI_EVENTS } from '@qwery/telemetry/events';
 import { render } from 'ink';
-// Side-effect imports — each registers its driver + extension metadata via the SDK.
 import '@qwery/extension-csv-local';
 import '@qwery/extension-xlsx-local';
 import '@qwery/extension-parquet';
-import '@qwery/extension-postgresql';
+import '@qwery/extension-postgresql/metadata';
 import '@qwery/extension-csv-online';
 import '@qwery/extension-json-online';
 import '@qwery/extension-gsheet-csv';
 import '@qwery/extension-s3';
 import '@qwery/extension-duckdb';
-import '@qwery/extension-mysql';
-import '@qwery/extension-clickhouse-node';
+import '@qwery/extension-mysql/metadata';
+import '@qwery/extension-clickhouse-node/metadata';
 import { App } from './app';
+import { runExtensionsCommand } from './extensions/extensions-command';
+import { parseCliInvocation } from './headless/headless-args';
+import { EXIT_USER_ERROR, runHeadless } from './headless/run-headless';
+import { readAgentLimits } from './infra/agent-limits';
 import { createFileConfigStore } from './infra/config';
 import { createAttachedDatasourcesRegistry } from './infra/datasources';
+import { createDriverResolver, createExtensionInstaller } from './infra/extension-drivers';
+import { listLocalApps } from './infra/local-apps';
 import { createFileLogger } from './infra/logger';
+import { qweryDatabasePath } from './infra/qwery-home';
 import { createSecretVault } from './infra/secret-vault';
+import { listLocalSkills } from './infra/skills';
+import { listLocalSubagents } from './infra/subagents';
 import { getAnonymousId } from './infra/telemetry';
 import { createUpdater } from './infra/updater';
+import { getAppVersion, versionFlagOutput } from './infra/version';
 import { type AppServices, ServicesProvider } from './services';
 
+const versionOutput = versionFlagOutput(process.argv.slice(2), getAppVersion());
+if (versionOutput !== undefined) {
+  process.stdout.write(`${versionOutput}\n`);
+  process.exit(0);
+}
+
+const invocation = parseCliInvocation(process.argv.slice(2));
+if (invocation.mode === 'invalid') {
+  process.stderr.write(`qwery: ${invocation.message}\n`);
+  process.exit(EXIT_USER_ERROR);
+}
+
 const configStore = createFileConfigStore();
+if (invocation.mode === 'extensions') {
+  const outcome = await runExtensionsCommand(invocation.action, () =>
+    createExtensionInstaller(configStore.read()),
+  );
+  process.stdout.write(outcome.stdout);
+  process.stderr.write(outcome.stderr);
+  process.exit(outcome.exitCode);
+}
 const logger = createFileLogger();
 // Single telemetry entry point: one facade fanning out to every enabled backend
 // (PostHog/OTel/Sentry). No-op unless configured via env; honours
@@ -39,7 +68,7 @@ const telemetry = createTelemetry({ serviceName: 'qwery-cli', distinctId: getAno
 // adapter so the adapter depends on no other adapter (ADR #35). The master key
 // lives in the OS keyring (file fallback), migrating any legacy on-disk key.
 const vault = createSecretVault();
-const persistence = createSqlitePersistence({ vault });
+const persistence = createSqlitePersistence({ vault, dbPath: qweryDatabasePath() });
 const compute = createDuckDBCompute();
 const branching = createGfsBranching();
 const attachedDatasources = createAttachedDatasourcesRegistry({
@@ -47,6 +76,7 @@ const attachedDatasources = createAttachedDatasourcesRegistry({
   datasourceRepo: persistence.datasourceRepo,
   logger,
   telemetry,
+  drivers: createDriverResolver({ installer: () => createExtensionInstaller(configStore.read()) }),
 });
 // Resolve (or lazily create) the project for the current working directory.
 // `realpathSync` canonicalizes the path so symlinked cwds map to one project.
@@ -57,6 +87,7 @@ const currentProject = await ProjectUseCases.resolveCurrentProject(
 const services: AppServices = {
   compute,
   llm: createAiSdkLLM(configStore),
+  agentLimits: readAgentLimits(process.env),
   configStore,
   logger,
   telemetry,
@@ -72,6 +103,18 @@ const services: AppServices = {
   updater: createUpdater({ logger, currentGfsVersion: () => branching.version() }),
   currentProject,
 };
+
+if (invocation.mode === 'headless') {
+  const outcome = await runHeadless(
+    services,
+    { listApps: listLocalApps, listSkills: listLocalSkills, listSubagents: listLocalSubagents },
+    invocation.args,
+  );
+  process.stdout.write(outcome.stdout);
+  process.stderr.write(outcome.stderr);
+  await telemetry.shutdown();
+  process.exit(outcome.exitCode);
+}
 
 telemetry.trackEvent(CLI_EVENTS.SESSION_STARTED);
 

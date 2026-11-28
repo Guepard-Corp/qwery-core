@@ -25,6 +25,7 @@ const TIERS: Tier[] = [
   { prefix: 'packages/domain/', label: 'domain', minLines: 100 },
   { prefix: 'packages/application/', label: 'application', minLines: 90 },
   { prefix: 'packages/extension-sdk/', label: 'extension-sdk', minLines: 80 },
+  { prefix: 'packages/extension-repository/', label: 'extension-repository', minLines: 80 },
   { prefix: 'packages/adapters/', label: 'adapters', minLines: 70 },
   { prefix: 'packages/extensions/', label: 'extensions', minLines: 80 },
   { prefix: 'apps/cli/', label: 'apps/cli', minLines: 50 },

@@ -95,32 +95,32 @@ function buildDiff(filePath: string, before: string, after: string): string {
   return lines.join('\n');
 }
 
-const fileLocks = new Map<string, Promise<unknown>>();
+export type FileLocks = <T>(absolutePath: string, fn: () => Promise<T>) => Promise<T>;
 
-/**
- * Serialize edits on the same absolute path so two concurrent calls cannot
- * race on the same file. Inspired by pi's `withFileMutationQueue`.
- */
-async function withFileLock<T>(absolutePath: string, fn: () => Promise<T>): Promise<T> {
-  const prev = fileLocks.get(absolutePath) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
-  // Store a settled-without-rejection version so the next caller can chain off
-  // it, and so a rejection from `fn` doesn't surface as an unhandledRejection
-  // through this side branch (the original `next` is still awaited by the
-  // caller, which is the only legitimate place the error should be observed).
-  const cleanup = next.then(
-    () => {
-      if (fileLocks.get(absolutePath) === cleanup) fileLocks.delete(absolutePath);
-    },
-    () => {
-      if (fileLocks.get(absolutePath) === cleanup) fileLocks.delete(absolutePath);
-    },
-  );
-  fileLocks.set(absolutePath, cleanup);
-  return next;
+export function createFileLocks(): FileLocks {
+  const pending = new Map<string, Promise<unknown>>();
+  return <T>(absolutePath: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = pending.get(absolutePath) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    // A settled-without-rejection tail keeps the chain alive without an unhandledRejection side branch.
+    const cleanup = next.then(
+      () => {
+        if (pending.get(absolutePath) === cleanup) pending.delete(absolutePath);
+      },
+      () => {
+        if (pending.get(absolutePath) === cleanup) pending.delete(absolutePath);
+      },
+    );
+    pending.set(absolutePath, cleanup);
+    return next;
+  };
 }
 
-export async function editFile(input: string, edits: EditOp[]): Promise<EditResult> {
+export async function editFile(
+  input: string,
+  edits: EditOp[],
+  withFileLock: FileLocks = createFileLocks(),
+): Promise<EditResult> {
   if (!Array.isArray(edits) || edits.length === 0) {
     throw new Error('edit: at least one { oldText, newText } edit is required');
   }

@@ -9,10 +9,10 @@ import {
   type AgentId,
   type AgentSpec,
   type BackgroundJobRegistry,
+  createAgentRuntime,
   createBackgroundJobRegistry,
   createTodoStore,
   routeAgent,
-  runAgent,
   type TodoStore,
 } from '@qwery/agent-factory-sdk';
 import { Message as MessageUseCases, Session as SessionUseCases, UsageUseCase } from '@qwery/application';
@@ -87,6 +87,10 @@ function formatUpdate(o: UpdateOutcome): string {
     case 'stage':
     case 'already-staged':
       return `${o.app}: ${o.latest} ready — restart to apply (current ${o.current ?? 'unknown'})`;
+    case 'package-managed':
+      return o.upgradeCommand
+        ? `${o.app}: ${o.latest} available — upgrade with \`${o.upgradeCommand}\` (current ${o.current ?? 'unknown'})`
+        : `${o.app}: ${o.latest} available — upgrade it with the tool that installed it`;
     case 'up-to-date':
       return `${o.app}: up to date (${o.current ?? 'unknown'})`;
     case 'failed':
@@ -141,6 +145,7 @@ export function App() {
   const {
     compute,
     llm,
+    agentLimits,
     configStore,
     logger,
     sessionRepo,
@@ -158,6 +163,10 @@ export function App() {
   const termCols = stdout?.columns ?? 80;
   // Real app version (baked at build, or ~/.qwery/version); 'dev' when unknown.
   const appVersion = useMemo(() => getAppVersion(), []);
+  const agentRuntime = useMemo(
+    () => createAgentRuntime({ toolProfile: 'cli', compute, llm, logger, ...agentLimits }),
+    [compute, llm, logger, agentLimits],
+  );
   const [activeTab, setActiveTab] = useState<TabKey>('chat');
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [streaming, setStreaming] = useState<string>('');
@@ -808,15 +817,13 @@ export function App() {
           finishReason,
           // The whole turn runs inside a span so each tool span nests under it.
         } = await telemetry.withSpan(AGENT_EVENTS.TURN, { mode: agent.id, first_turn: isFirstTurn }, () =>
-          runAgent({
+          agentRuntime.runAgent({
             messages: session.current,
-            compute,
-            llm,
-            logger,
             agent,
             signal: abort.signal,
             datasources: datasourceSummaries,
             schemaProvider: { listSchemas: () => attachedDatasources.schemas() },
+            visibilityConfig: configStore.read(),
             getAttachedDatasource: async () => {
               const attached = attachedDatasources.list().find((state) => state.status === 'attached');
               return attached?.datasource ?? null;

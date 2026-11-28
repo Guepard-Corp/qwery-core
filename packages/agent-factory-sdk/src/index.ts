@@ -1,4 +1,15 @@
-export { type AgentRunOptions, runAgent } from './agent-loop';
+export { type AgentRunOptions, DEFAULT_MAX_RETRIES, DEFAULT_MAX_STEPS, runAgent } from './agent-loop';
+export {
+  type AgentRuntime,
+  type AgentRuntimeOptions,
+  type CliAgentRuntime,
+  type CliAgentRuntimeOptions,
+  type CliTurnOptions,
+  createAgentRuntime,
+  finalizationPrompt,
+  type ServerAgentRuntimeOptions,
+  TURN_FAILED_MESSAGE,
+} from './agent-runtime';
 export {
   AGENT_SPECS,
   type AgentId,
@@ -22,6 +33,18 @@ export {
   TABLE_SENTINEL,
   validateTemplateColumns,
 } from './mustache-helpers';
+export { buildServerSystemPrompt } from './server-system-prompt';
+export {
+  buildServerTools,
+  type PresentOutput,
+  resolveResultShape,
+  resultShapeFor,
+  SERVER_TOOL_NAMES,
+  type ServerToolName,
+  type ServerToolsOptions,
+  type TurnCatalog,
+  type TurnShapeContext,
+} from './server-tools';
 export {
   type AgentToolDeps,
   buildAgentTool,

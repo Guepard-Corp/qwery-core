@@ -1,6 +1,7 @@
 import { createGfsBranching } from '@qwery/adapter-branching-gfs';
 import { createDuckDBCompute } from '@qwery/adapter-compute-duckdb';
 import { createSqlitePersistence } from '@qwery/adapter-persistence-sqlite';
+import { DEFAULT_MAX_RETRIES, DEFAULT_MAX_STEPS } from '@qwery/agent-factory-sdk';
 import type { AppServices } from '@qwery/cli/services';
 import type {
   ConfigStore,
@@ -158,11 +159,12 @@ const modelCatalog: IModelCatalog = {
   getCatalog: async () => ({}) as Awaited<ReturnType<IModelCatalog['getCatalog']>>,
 };
 
+const PLAIN_PREFIX = 'plain:';
 const vault: ISecretVault = {
-  set: async () => undefined,
-  get: async () => null,
-  delete: async () => undefined,
-} as unknown as ISecretVault;
+  protect: async (value) => `${PLAIN_PREFIX}${value}`,
+  reveal: async (value) => value.slice(PLAIN_PREFIX.length),
+  isProtected: (value) => value.startsWith(PLAIN_PREFIX),
+};
 
 const attachedDatasources: AppServices['attachedDatasources'] = {
   list: () => [],
@@ -255,6 +257,7 @@ export function makeMockServices(opts: MockServicesOptions = {}): AppServices {
   const base: AppServices = {
     compute,
     llm,
+    agentLimits: { maxSteps: DEFAULT_MAX_STEPS, maxRetries: DEFAULT_MAX_RETRIES, logReportText: false },
     configStore,
     logger: silentLogger,
     telemetry: NullTelemetry,

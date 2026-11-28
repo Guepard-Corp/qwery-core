@@ -15,6 +15,7 @@
     { "path": "../../packages/telemetry" },
     { "path": "../../packages/agent-factory-sdk" },
     { "path": "../../packages/extension-sdk" },
+    { "path": "../../packages/extension-repository" },
     { "path": "../../packages/extensions/csv-local" },
     { "path": "../../packages/extensions/parquet" },
     { "path": "../../packages/extensions/postgresql" },

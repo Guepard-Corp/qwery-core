@@ -34,7 +34,10 @@ export interface Finding {
 /** Source files the static checks inspect, relative to the repo root. */
 export const PATHS = {
   tools: 'packages/agent-factory-sdk/src/tools.ts',
+  serverTools: 'packages/agent-factory-sdk/src/server-tools.ts',
   computeDuckdb: 'packages/adapters/compute-duckdb/src/index.ts',
+  agentComputeDuckdb: 'packages/adapters/compute-duckdb/src/agent-compute.ts',
+  modelVisibility: 'packages/domain/src/model-visibility.ts',
   telemetryActions: 'apps/cli/src/infra/telemetry-actions.ts',
   dbAudit: 'packages/agent-factory-sdk/src/tools/db-audit.ts',
   pgNative: 'packages/agent-factory-sdk/src/tools/pg-native.ts',
@@ -73,16 +76,29 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
 
   // --- Static check 1: runQuery uses the aggregate validator
   const tools = load(PATHS.tools);
-  if (!/validateAggregateOnly\s*\(\s*sql\s*\)/.test(tools)) {
+  const runQueryBlock = tools.match(/runQuery:\s*tool\(\{[\s\S]*?\n {4}\}\),/)?.[0] ?? '';
+  const shapedQuery = tools.match(/export async function runShapedQuery\([\s\S]*?\n\}/)?.[0] ?? '';
+  const validatorAt = shapedQuery.search(/validateAgentQuery\(\s*statement\s*,\s*shape\s*\)/);
+  const executionAt = shapedQuery.search(/compute\.runSql\(/);
+  const answerCheckAt = shapedQuery.search(/validateAgentAnswer\(\s*answer\s*,\s*shape\s*,\s*statement\s*\)/);
+  if (
+    !/await shapeOfTurn\(\)[\s\S]*?runShapedQuery\(\s*queryCompute\s*,\s*sql\s*,\s*shape\s*\)/.test(
+      runQueryBlock,
+    ) ||
+    validatorAt < 0 ||
+    executionAt < validatorAt ||
+    answerCheckAt < executionAt
+  ) {
     findings.push({
       rule: 'runQuery.aggregate-validator',
-      message: '`runQuery` must call validateAggregateOnly(sql) before executing.',
+      message:
+        '`runQuery` must validate with validateAgentQuery(statement, shape) before executing and validateAgentAnswer(answer, shape, statement) after.',
     });
   }
-  if (!/result\.rowCount\s*!==\s*1/.test(tools)) {
+  if (!/shape\.shape === 'aggregate' && result\.rows\.length !== 1/.test(shapedQuery)) {
     findings.push({
       rule: 'runQuery.single-row',
-      message: '`runQuery` must reject results with rowCount !== 1.',
+      message: '`runQuery` must reject aggregate results that are not exactly one row.',
     });
   }
 
@@ -123,6 +139,8 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
     });
   }
 
+  collectAgentComputeFindings(load, findings);
+
   // --- Static check 4: telemetry redaction layer reads no personal-data fields.
   // All TUI telemetry routes through `telemetry-actions.ts`. If that module never
   // reads the content-bearing fields of a tool result/input, it cannot forward
@@ -162,7 +180,133 @@ export function collectFindings(load: (rel: string) => string): Finding[] {
   // data table's rows". These guards pin that structurally; see ADR #28.
   collectAuditFindings(load, findings);
 
+  collectServerToolFindings(load(PATHS.serverTools), findings);
+  collectPresentOutputFindings(load(PATHS.modelVisibility), findings);
+  collectDetectedSensitivityFindings(load(PATHS.modelVisibility), load(PATHS.serverTools), findings);
+
   return findings;
+}
+
+function toolBlock(source: string, name: string): string | undefined {
+  return source.match(new RegExp(`\\b${name}:\\s*tool\\(\\{[\\s\\S]*?\\n    \\}\\),`))?.[0];
+}
+
+function collectServerToolFindings(serverTools: string, findings: Finding[]): void {
+  const runQuery = toolBlock(serverTools, 'runQuery');
+  const validatorAt =
+    runQuery?.search(
+      /validateAggregateOnly\s*\(\s*sql\s*\)|validateAgentQuery\s*\(\s*sql\s*,\s*shape\s*\)/,
+    ) ?? -1;
+  const computeAt = runQuery?.search(/agentCompute\.runSql\s*\(/) ?? -1;
+  if (validatorAt < 0 || computeAt < 0 || validatorAt > computeAt) {
+    findings.push({
+      rule: 'server.runQuery.validate-first',
+      message:
+        'server `runQuery` must call validateAgentQuery(sql, shape) or validateAggregateOnly(sql) before agentCompute.runSql.',
+    });
+  }
+  const answerCheckAt =
+    runQuery?.search(/validateAgentAnswer\s*\(\s*answer\s*,\s*shape\s*,\s*sql\s*\)/) ?? -1;
+  const modelOutputAt = runQuery?.search(/return\s+toModelOutput\s*\(\s*answer\s*\)/) ?? -1;
+  if (answerCheckAt < computeAt || modelOutputAt < answerCheckAt) {
+    findings.push({
+      rule: 'server.runQuery.answer-checked',
+      message:
+        'server `runQuery` must check validateAgentAnswer(answer, shape, sql) after agentCompute.runSql and return toModelOutput(answer).',
+    });
+  }
+
+  const present = toolBlock(serverTools, 'present');
+  if (!present || !/toModelOutput:[\s\S]*modelOutputForPresent\(output\)/.test(present)) {
+    findings.push({
+      rule: 'server.present.model-output',
+      message: 'server `present` must map its output to the model through modelOutputForPresent.',
+    });
+  }
+  const mapper = serverTools.match(/function modelOutputForPresent\([\s\S]*?\n\}/)?.[0] ?? '';
+  const successReturns = [...mapper.matchAll(/return\s*\{([^}]*)\}/g)].map((m) => (m[1] ?? '').trim());
+  const returnsPresentOutput = /^\s*return\s+toPresentOutput\(\s*output\s*\);?\s*$/m.test(mapper);
+  const onlyRowCountLiterals = successReturns.every((body) =>
+    /^ok:\s*true,\s*rowCount:\s*output\.rowCount$/.test(body),
+  );
+  const successPaths = successReturns.length + (returnsPresentOutput ? 1 : 0);
+  if (successPaths !== 1 || !onlyRowCountLiterals) {
+    findings.push({
+      rule: 'server.present.row-count-only',
+      message: 'modelOutputForPresent must return only { ok: true, rowCount: output.rowCount } on success.',
+    });
+  }
+
+  if (
+    /from '\.\/(system-tools|edit-tool)'/.test(serverTools) ||
+    /\b(bash|read|write|edit):\s*tool\(/.test(serverTools)
+  ) {
+    findings.push({
+      rule: 'server.no-host-tools',
+      message: 'server-tools.ts must not expose or import host tools (bash/read/write/edit).',
+    });
+  }
+}
+
+function collectDetectedSensitivityFindings(
+  modelVisibility: string,
+  serverTools: string,
+  findings: Finding[],
+): void {
+  const turnShape = modelVisibility.match(/export function turnResultShape\([\s\S]*?\n\}/)?.[0] ?? '';
+  const runQuery = toolBlock(serverTools, 'runQuery') ?? '';
+  const resolver = serverTools.match(/export async function resolveResultShape\([\s\S]*?\n\}/)?.[0] ?? '';
+  if (
+    !/detectSensitiveColumns\(/.test(turnShape) ||
+    !/shapeOfTurn\(\)/.test(runQuery) ||
+    !/resolveResultShape\(\s*ctx\s*,\s*catalog\.schemaProvider\s*\)/.test(serverTools) ||
+    !/if \(!columns\) return resultShapeFor\(strictTurnOf\(ctx\)\);/.test(resolver)
+  ) {
+    findings.push({
+      rule: 'server.runQuery.detected-sensitivity',
+      message:
+        'server `runQuery` must take its shape from the catalog (resolveResultShape -> turnResultShape with the detector) and fall back to level A without a catalog.',
+    });
+  }
+}
+
+function collectPresentOutputFindings(modelVisibility: string, findings: Finding[]): void {
+  const body = modelVisibility.match(/export function toPresentOutput\([\s\S]*?\n\}/)?.[0] ?? '';
+  const returns = [...body.matchAll(/return\s*\{([^}]*)\}/g)].map((m) => (m[1] ?? '').trim());
+  if (returns.length !== 1 || !/^ok:\s*true,\s*rowCount:\s*reference\.rowCount$/.test(returns[0] ?? '')) {
+    findings.push({
+      rule: 'domain.present.row-count-only',
+      message: 'toPresentOutput must return only { ok: true, rowCount: reference.rowCount }.',
+    });
+  }
+}
+
+function collectAgentComputeFindings(load: (rel: string) => string, findings: Finding[]): void {
+  const agentCompute = load(PATHS.agentComputeDuckdb);
+  const runSql = agentCompute.match(/async runSql\([\s\S]*?\n {4}\},?\n/)?.[0] ?? '';
+  if (!/validateAgentQuery\(\s*statement\s*,\s*shape\s*\)[\s\S]*?compute\.runSql\(/.test(runSql)) {
+    findings.push({
+      rule: 'agent-compute.groups-validator',
+      message: 'AgentCompute.runSql must call validateAgentQuery(statement, shape) before executing.',
+    });
+  }
+  if (
+    !/compute\.runSql\([\s\S]*?validateAgentAnswer\(\s*answer\s*,\s*shape\s*,\s*statement\s*\)[\s\S]*?return answer/.test(
+      runSql,
+    )
+  ) {
+    findings.push({
+      rule: 'agent-compute.answer-size',
+      message:
+        'AgentCompute.runSql must check validateAgentAnswer(answer, shape, statement) before returning.',
+    });
+  }
+  if (!/redactLiterals\(/.test(agentCompute)) {
+    findings.push({
+      rule: 'agent-compute.redacted-errors',
+      message: 'AgentCompute must redact literals from engine errors before they reach the model.',
+    });
+  }
 }
 
 function collectAuditFindings(load: (rel: string) => string, findings: Finding[]): void {

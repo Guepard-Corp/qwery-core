@@ -16,12 +16,14 @@ import type {
 } from '@qwery/domain';
 import type React from 'react';
 import { createContext, useContext } from 'react';
+import type { AgentLimits } from './infra/agent-limits';
 import type { AttachedDatasourcesRegistry } from './infra/datasources';
 import type { Updater } from './infra/updater';
 
 export interface AppServices {
   compute: DuckDBComputeWithConnection;
   llm: LLMProvider;
+  agentLimits: AgentLimits;
   configStore: ConfigStore;
   logger: Logger;
   telemetry: Telemetry;

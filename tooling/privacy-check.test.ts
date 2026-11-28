@@ -25,6 +25,50 @@ describe('privacy-check static invariants', () => {
     expect(collectFindings(realSource)).toEqual([]);
   });
 
+  describe('AgentCompute over DuckDB (agent-compute.ts)', () => {
+    test('flags a runSql that skips the shape validator', () => {
+      const findings = collectFindings(
+        tamper(PATHS.agentComputeDuckdb, (src) =>
+          src.replace('validateAgentQuery(statement, shape)', '{ ok: true as const }'),
+        ),
+      );
+      expect(rules(findings)).toContain('agent-compute.groups-validator');
+    });
+
+    test('flags a runSql that validates only after executing', () => {
+      const findings = collectFindings(
+        tamper(PATHS.agentComputeDuckdb, (src) =>
+          src
+            .replace(
+              'const query = validateAgentQuery(statement, shape);',
+              'const early = await compute.runSql(statement);\n      const query = validateAgentQuery(statement, shape);',
+            )
+            .replace(
+              'const result = await withRedactedErrors(() => compute.runSql(bounded));',
+              'const result = early;',
+            ),
+        ),
+      );
+      expect(rules(findings)).toContain('agent-compute.groups-validator');
+    });
+
+    test('flags a runSql that returns without checking the answer size', () => {
+      const findings = collectFindings(
+        tamper(PATHS.agentComputeDuckdb, (src) =>
+          src.replace('validateAgentAnswer(answer, shape, statement)', '{ ok: true }'),
+        ),
+      );
+      expect(rules(findings)).toContain('agent-compute.answer-size');
+    });
+
+    test('flags engine errors that are not redacted', () => {
+      const findings = collectFindings(
+        tamper(PATHS.agentComputeDuckdb, (src) => src.replaceAll('redactLiterals(', 'String(')),
+      );
+      expect(rules(findings)).toContain('agent-compute.redacted-errors');
+    });
+  });
+
   describe('audit toolset (db-audit.ts)', () => {
     test('flags an audit tool reading a non-catalog (user) relation', () => {
       const findings = collectFindings(
@@ -108,10 +152,139 @@ describe('privacy-check static invariants', () => {
   });
 
   // The refactor must not regress the original tools.ts / present guards.
-  test('still flags runQuery dropping the aggregate validator', () => {
-    const findings = collectFindings(
-      tamper(PATHS.tools, (src) => src.replaceAll('validateAggregateOnly(sql)', 'sql')),
-    );
-    expect(rules(findings)).toContain('runQuery.aggregate-validator');
+  test.each<[string, (src: string) => string, string]>([
+    [
+      'drops the shape validator',
+      (src) => src.replace('ensureAllowed(validateAgentQuery(statement, shape));', ''),
+      'runQuery.aggregate-validator',
+    ],
+    [
+      'drops the answer check',
+      (src) => src.replace('ensureAllowed(validateAgentAnswer(answer, shape, statement));', ''),
+      'runQuery.aggregate-validator',
+    ],
+    [
+      'bypasses the turn shape',
+      (src) =>
+        src.replace(
+          'runShapedQuery(queryCompute, sql, shape)',
+          "runShapedQuery(queryCompute, sql, { shape: 'aggregate' })",
+        ),
+      'runQuery.aggregate-validator',
+    ],
+    [
+      'accepts several aggregate rows',
+      (src) => src.replace("shape.shape === 'aggregate' && result.rows.length !== 1", 'false'),
+      'runQuery.single-row',
+    ],
+  ])('flags a CLI runQuery that %s', (_label, replace, rule) => {
+    expect(rules(collectFindings(tamper(PATHS.tools, replace)))).toContain(rule);
+  });
+
+  describe('server tool profile', () => {
+    test('flags a runQuery that reaches AgentCompute without the shape validator', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace(
+            /const check = validateAgentQuery\(sql, shape\);\s*if \(!check\.ok\) throw new AgentQueryRejectedError\(check\);/,
+            '',
+          ),
+        ),
+      );
+      expect(rules(findings)).toContain('server.runQuery.validate-first');
+    });
+
+    test('accepts the level-A aggregate validator on the server path', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace('validateAgentQuery(sql, shape)', 'validateAggregateOnly(sql)'),
+        ),
+      );
+      expect(rules(findings)).not.toContain('server.runQuery.validate-first');
+    });
+
+    test('flags a runQuery that returns the answer without checking its size', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace(
+            /const verdict = validateAgentAnswer\(answer, shape, sql\);\s*if \(!verdict\.ok\) throw new AgentQueryRejectedError\(verdict\);/,
+            '',
+          ),
+        ),
+      );
+      expect(rules(findings)).toContain('server.runQuery.answer-checked');
+    });
+
+    test.each<[string, string, (src: string) => string]>([
+      [
+        'a turn shape without the detector',
+        'modelVisibility',
+        (src) => src.replace('...detectSensitiveColumns(', '...('),
+      ],
+      [
+        'a resolver that keeps level B without a catalog',
+        'serverTools',
+        (src) =>
+          src.replace(
+            'if (!columns) return resultShapeFor(strictTurnOf(ctx));',
+            'if (!columns) return resultShapeFor(ctx);',
+          ),
+      ],
+      [
+        'a runQuery shape built without the catalog',
+        'serverTools',
+        (src) => src.replace('const shape = await shapeOfTurn();', 'const shape = resultShapeFor(ctx);'),
+      ],
+    ])('flags %s', (_label, path, replace) => {
+      const findings = collectFindings(tamper(PATHS[path as keyof typeof PATHS], replace));
+      expect(rules(findings)).toContain('server.runQuery.detected-sensitivity');
+    });
+
+    test('flags a domain toPresentOutput that carries rows', () => {
+      const findings = collectFindings(
+        tamper(PATHS.modelVisibility, (src) =>
+          src.replace('rowCount: reference.rowCount }', 'rowCount: reference.rowCount, rows: [] }'),
+        ),
+      );
+      expect(rules(findings)).toContain('domain.present.row-count-only');
+    });
+
+    test('flags a present without a model output mapping', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) => src.replace(/toModelOutput:[\s\S]*?\}\),\n/, '')),
+      );
+      expect(rules(findings)).toContain('server.present.model-output');
+    });
+
+    test('flags a present model output that carries rows', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace(
+            'return toPresentOutput(output);',
+            "return { ok: true, rowCount: output.rowCount, rows: 'rows' in output ? output.rows : [] };",
+          ),
+        ),
+      );
+      expect(rules(findings)).toContain('server.present.row-count-only');
+    });
+
+    test('flags an extra row-carrying return next to toPresentOutput', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) =>
+          src.replace(
+            "if ('ok' in output) return output;",
+            "if ('ok' in output) return output;\n  if (output.kind === 'local') return { ok: true, rows: output.rows };",
+          ),
+        ),
+      );
+      expect(rules(findings)).toContain('server.present.row-count-only');
+    });
+
+    test('flags host tools in the server profile', () => {
+      const findings = collectFindings(
+        tamper(PATHS.serverTools, (src) => `import { runBash } from './system-tools';\n${src}`),
+      );
+      expect(rules(findings)).toContain('server.no-host-tools');
+    });
   });
 });

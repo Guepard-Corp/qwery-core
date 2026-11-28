@@ -5,6 +5,7 @@ export * from './metadata';
 export * from './metadata-builder';
 export * from './query-engine-connection';
 export * from './registry';
+export * from './sdk-api';
 export * from './sql-string-literal';
 export * from './timeout';
 export * from './types';

@@ -1,13 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { Compute, LLMProvider, Logger, ToolEvent } from '@qwery/domain';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
-import {
-  DEFAULT_MAX_RETRIES,
-  formatStreamError,
-  resolveMaxRetries,
-  runAgent,
-  withAgentReasoningEffort,
-} from '../agent-loop';
+import { formatStreamError, runAgent, withAgentReasoningEffort } from '../agent-loop';
 import { createTodoStore } from '../todo-tools';
 
 /**
@@ -116,37 +110,6 @@ describe('withAgentReasoningEffort', () => {
     expect(withAgentReasoningEffort(undefined, 'medium')).toBeUndefined();
     const ollama = { ollama: { foo: 1 } };
     expect(withAgentReasoningEffort(ollama, 'medium')).toBe(ollama);
-  });
-});
-
-describe('resolveMaxRetries', () => {
-  function withEnv(value: string | undefined, fn: () => void): void {
-    const prev = process.env.QWERY_MAX_RETRIES;
-    if (value === undefined) delete process.env.QWERY_MAX_RETRIES;
-    else process.env.QWERY_MAX_RETRIES = value;
-    try {
-      fn();
-    } finally {
-      if (prev === undefined) delete process.env.QWERY_MAX_RETRIES;
-      else process.env.QWERY_MAX_RETRIES = prev;
-    }
-  }
-
-  test('defaults when unset (survives transient 429s with backoff)', () => {
-    withEnv(undefined, () => expect(resolveMaxRetries()).toBe(DEFAULT_MAX_RETRIES));
-  });
-
-  test('honors a valid override', () => {
-    withEnv('8', () => expect(resolveMaxRetries()).toBe(8));
-  });
-
-  test('allows 0 to disable retries', () => {
-    withEnv('0', () => expect(resolveMaxRetries()).toBe(0));
-  });
-
-  test('falls back to the default for invalid or negative values', () => {
-    withEnv('abc', () => expect(resolveMaxRetries()).toBe(DEFAULT_MAX_RETRIES));
-    withEnv('-3', () => expect(resolveMaxRetries()).toBe(DEFAULT_MAX_RETRIES));
   });
 });
 
@@ -391,7 +354,7 @@ describe('runAgent — step boundaries', () => {
   });
 });
 
-describe('runAgent — QWERY_DEBUG_REPORT_TEXT', () => {
+describe('runAgent — logReportText', () => {
   function capturingLogger(): { logger: Logger; done: () => Record<string, unknown> | undefined } {
     const infos: Array<{ event: string; fields?: Record<string, unknown> }> = [];
     return {
@@ -405,25 +368,18 @@ describe('runAgent — QWERY_DEBUG_REPORT_TEXT', () => {
     };
   }
 
-  async function runWith(flag: string | undefined): Promise<Record<string, unknown> | undefined> {
-    const prev = process.env.QWERY_DEBUG_REPORT_TEXT;
-    if (flag === undefined) delete process.env.QWERY_DEBUG_REPORT_TEXT;
-    else process.env.QWERY_DEBUG_REPORT_TEXT = flag;
+  async function runWith(logReportText: boolean | undefined): Promise<Record<string, unknown> | undefined> {
     const cap = capturingLogger();
-    try {
-      await runAgent({
-        messages: [{ role: 'user', content: 'hi' }],
-        compute: computeStub,
-        llm: fakeLLM(trivialModel('the full report body')),
-        logger: cap.logger,
-        onToolEvent: () => undefined,
-        onToken: () => undefined,
-        disableCompaction: true,
-      });
-    } finally {
-      if (prev === undefined) delete process.env.QWERY_DEBUG_REPORT_TEXT;
-      else process.env.QWERY_DEBUG_REPORT_TEXT = prev;
-    }
+    await runAgent({
+      messages: [{ role: 'user', content: 'hi' }],
+      compute: computeStub,
+      llm: fakeLLM(trivialModel('the full report body')),
+      logger: cap.logger,
+      onToolEvent: () => undefined,
+      onToken: () => undefined,
+      disableCompaction: true,
+      logReportText,
+    });
     return cap.done();
   }
 
@@ -434,12 +390,7 @@ describe('runAgent — QWERY_DEBUG_REPORT_TEXT', () => {
   });
 
   test('when enabled: agent.run.done also carries the full report text', async () => {
-    const fields = await runWith('1');
+    const fields = await runWith(true);
     expect(fields?.text).toBe('the full report body');
-  });
-
-  test('a non-truthy value does not enable it', async () => {
-    const fields = await runWith('0');
-    expect(fields?.text).toBeUndefined();
   });
 });

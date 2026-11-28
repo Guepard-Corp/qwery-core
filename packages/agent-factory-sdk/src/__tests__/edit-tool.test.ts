@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { editFile } from '../edit-tool';
+import { createFileLocks, editFile } from '../edit-tool';
 
 /**
  * `editFile` is workspace-scoped via `resolveSafePath` (it refuses paths
@@ -139,8 +139,9 @@ describe('editFile — concurrency lock', () => {
     const p = setup('lock.txt', 'ABC\n');
     // Two concurrent edits on the same file. With the per-path lock, the
     // second one sees the result of the first.
-    const a = editFile(p, [{ oldText: 'A', newText: 'X' }]);
-    const b = editFile(p, [{ oldText: 'XBC', newText: 'YBC' }]);
+    const locks = createFileLocks();
+    const a = editFile(p, [{ oldText: 'A', newText: 'X' }], locks);
+    const b = editFile(p, [{ oldText: 'XBC', newText: 'YBC' }], locks);
     await Promise.all([a, b]);
     expect(readFileSync(p, 'utf-8')).toBe('YBC\n');
   });

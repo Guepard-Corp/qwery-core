@@ -1,6 +1,6 @@
 import type { DuckDBComputeWithConnection } from '@qwery/adapter-compute-duckdb';
 import type { Datasource, DatasourceMetadata, IDatasourceRepository, Logger, Telemetry } from '@qwery/domain';
-import { datasources as driverRegistry } from '@qwery/extension-sdk';
+import type { DriverResolver } from './extension-drivers';
 import { trackDatasource } from './telemetry-actions';
 
 export interface AttachedColumn {
@@ -65,8 +65,17 @@ export function createAttachedDatasourcesRegistry(deps: {
   datasourceRepo: IDatasourceRepository;
   logger: Logger;
   telemetry: Telemetry;
+  drivers: DriverResolver;
 }): AttachedDatasourcesRegistry {
-  const { compute, datasourceRepo, logger, telemetry } = deps;
+  const { compute, datasourceRepo, logger, telemetry, drivers } = deps;
+
+  async function registrationOf(ds: Datasource) {
+    try {
+      return { registration: await drivers.resolve(ds.datasource_driver) };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
   const states = new Map<string, AttachState>();
   const listeners = new Set<(states: AttachState[]) => void>();
 
@@ -80,12 +89,12 @@ export function createAttachedDatasourcesRegistry(deps: {
   }
 
   async function attach(ds: Datasource): Promise<AttachState> {
-    const reg = driverRegistry.getDriverRegistration(ds.datasource_driver);
+    const { registration: reg, error } = await registrationOf(ds);
     if (!reg) {
       const state: AttachState = {
         status: 'error',
         datasource: ds,
-        error: `Driver "${ds.datasource_driver}" is not registered`,
+        error: error ?? `Driver "${ds.datasource_driver}" is not registered`,
       };
       states.set(ds.id, state);
       notify();
@@ -147,7 +156,7 @@ export function createAttachedDatasourcesRegistry(deps: {
   }
 
   async function detach(ds: Datasource): Promise<void> {
-    const reg = driverRegistry.getDriverRegistration(ds.datasource_driver);
+    const { registration: reg } = await registrationOf(ds);
     const current = states.get(ds.id);
     try {
       if (reg) {
@@ -176,10 +185,10 @@ export function createAttachedDatasourcesRegistry(deps: {
   }
 
   async function test(ds: Datasource): Promise<{ ok: boolean; error?: string }> {
-    const reg = driverRegistry.getDriverRegistration(ds.datasource_driver);
+    const { registration: reg, error } = await registrationOf(ds);
     if (!reg) {
       trackDatasource(telemetry, 'test', ds.datasource_driver, false);
-      return { ok: false, error: `Driver "${ds.datasource_driver}" is not registered` };
+      return { ok: false, error: error ?? `Driver "${ds.datasource_driver}" is not registered` };
     }
     try {
       const config = await datasourceRepo.revealSecrets(ds.config as Record<string, unknown>);
@@ -203,7 +212,7 @@ export function createAttachedDatasourcesRegistry(deps: {
   // federated drivers' `close()` is a no-op and never touches the shared DuckDB
   // connection (which `compute` owns, not the driver).
   async function introspect(ds: Datasource): Promise<DatasourceMetadata> {
-    const reg = driverRegistry.getDriverRegistration(ds.datasource_driver);
+    const reg = await drivers.resolve(ds.datasource_driver);
     if (!reg) throw new Error(`Driver "${ds.datasource_driver}" is not registered`);
     const config = await datasourceRepo.revealSecrets(ds.config as Record<string, unknown>);
     const queryEngineConnection = await compute.getRawConnection();

@@ -1,10 +1,10 @@
 import { promises as fs } from 'node:fs';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { BUILTIN_SKILL_SOURCES } from './builtin-skills';
+import { qweryHome } from './qwery-home';
 
 const WORKSPACE_SKILLS = path.join(process.cwd(), '.qwery', 'skills');
-const USER_SKILLS = path.join(homedir(), '.qwery', 'skills');
+const USER_SKILLS = path.join(qweryHome(), 'skills');
 const MAX_NAME_LENGTH = 64;
 const MAX_DESCRIPTION_LENGTH = 1024;
 const MAX_SKILLS = 50;

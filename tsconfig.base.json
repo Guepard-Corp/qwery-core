@@ -3,6 +3,7 @@
     "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "customConditions": ["bun"],
     "lib": ["ESNext", "DOM"],
     "jsx": "react-jsx",
     "strict": true,
@@ -17,6 +18,7 @@
     "forceConsistentCasingInFileNames": true,
     "composite": true,
     "declaration": true,
+    "emitDeclarationOnly": true,
     "declarationMap": true,
     "incremental": true
   }

@@ -1,12 +1,33 @@
 {
   "name": "@qwery/adapter-compute-duckdb",
   "version": "0.0.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Guepard-Corp/qwery-core.git",
+    "directory": "packages/adapters/compute-duckdb"
+  },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "!dist/**/*.map"],
+  "scripts": {
+    "build": "bun ../../../tooling/build-package.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "dependencies": {
     "@qwery/domain": "workspace:*",
     "@duckdb/node-api": "1.5.3-r.1"
+  },
+  "devDependencies": {
+    "@qwery/conformance": "workspace:*"
   }
 }
