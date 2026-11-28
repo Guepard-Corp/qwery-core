@@ -49,6 +49,7 @@
         "@qwery/extension-mysql": "workspace:*",
         "@qwery/extension-parquet": "workspace:*",
         "@qwery/extension-postgresql": "workspace:*",
+        "@qwery/extension-repository": "workspace:*",
         "@qwery/extension-s3": "workspace:*",
         "@qwery/extension-sdk": "workspace:*",
         "@qwery/extension-xlsx-local": "workspace:*",

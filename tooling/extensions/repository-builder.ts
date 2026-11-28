@@ -84,6 +84,14 @@ export const bunDriverBundler: DriverBundler = async (entrySource) => {
   return new Uint8Array(await output.arrayBuffer());
 };
 
+function writeIfAbsent(path: string, contents: Uint8Array): void {
+  try {
+    writeFileSync(path, contents, { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+}
+
 function readExistingReleases(outDir: string): DriverRelease[] {
   const indexPath = join(outDir, INDEX_FILE);
   if (!existsSync(indexPath)) return [];
@@ -125,10 +133,8 @@ export async function buildRepository(options: BuildRepositoryOptions): Promise<
       status: 'available',
     });
     const target = join(options.outDir, artifactPath);
-    if (!existsSync(target)) {
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, archive);
-    }
+    mkdirSync(dirname(target), { recursive: true });
+    writeIfAbsent(target, archive);
   }
   const merged = mergeReleases(readExistingReleases(options.outDir), releases);
   for (const release of releases) {
