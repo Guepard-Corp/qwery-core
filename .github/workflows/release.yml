@@ -27,7 +27,7 @@ jobs:
           # addon cannot be cross-compiled (ADR #36). build-release.ts detects
           # the host and emits qwery-<os>-<arch>.tar.gz accordingly.
           - platform: macos-aarch64
-            os: macos-14
+            os: macos-latest
           - platform: macos-x86_64
             os: macos-15-intel
           - platform: linux-x86_64
