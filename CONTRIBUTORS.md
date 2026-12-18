@@ -5,6 +5,7 @@
 * [aymennasri](https://github.com/aymennasri)
 * [rebhimohamedamine](https://github.com/rebhimohamedamine)
 * [mrebhi-art](https://github.com/mrebhi-art)
+* [eastagiletracker](https://github.com/eastagiletracker)
 * [YGhorbel](https://github.com/YGhorbel)
 
 ```shell
